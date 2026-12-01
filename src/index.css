@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-display: "Exo 2", "Inter", system-ui, sans-serif;
+    --sofa-primary: #374df5;
+    --sofa-header: #2c3ec4;
+    --sofa-live: #d92d20;
+    --sofa-surface-0: #edf1f6;
+    --sofa-surface-1: #ffffff;
+    --sofa-surface-2: #f3f5f9;
+    --sofa-border: #e5e9f0;
+  }
+
+  .dark {
+    --sofa-primary: #5e72ff;
+    --sofa-header: #1d2766;
+    --sofa-live: #f04438;
+    --sofa-surface-0: #12141c;
+    --sofa-surface-1: #1b1e2b;
+    --sofa-surface-2: #242838;
+    --sofa-border: #2b3042;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    @apply bg-[#EDF1F6] text-[#12141C] antialiased dark:bg-[#12141C] dark:text-[#F3F5F9];
+  }
+}
+
+.font-odds {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+.sofa-card {
+  @apply rounded-2xl bg-white shadow-[0_1px_4px_rgba(18,20,28,0.06)] ring-1 ring-[#E5E9F0]/90 dark:bg-[#1B1E2B] dark:ring-[#2B3042] dark:shadow-none;
+}
+
+.pb-safe {
+  padding-bottom: max(0.65rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes sofaBlink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.sofa-live-tick {
+  animation: sofaBlink 1s steps(1, end) infinite;
+}
