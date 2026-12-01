@@ -19,6 +19,7 @@ import {
   verifyPassword,
 } from "./auth.js";
 import { generateTicket } from "./generator.js";
+import { buildMatchBetBuilder, runStatScreener } from "./betBuilder.js";
 import { computePerformanceSummary, syncAndEnrichTickets } from "./settlement.js";
 import { isSupabaseConfigured, supabaseAdmin, verifySupabaseRequest } from "./supabase.js";
 import {
@@ -460,6 +461,26 @@ app.post("/api/generator", requireUser, async (req, res, next) => {
     res.json({ ticket });
   } catch (err) {
     if (err.status === 400) return res.status(400).json({ error: err.message });
+    next(err);
+  }
+});
+
+// ---------- STATZ-INSPIRED TEAM BET BUILDER & THRESHOLD SCREENER ----------
+app.get("/api/bet-builder/screener", requireUser, async (req, res, next) => {
+  try {
+    const result = await runStatScreener(req.query || {});
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/bet-builder/match/:id", requireUser, async (req, res, next) => {
+  try {
+    const data = await buildMatchBetBuilder(req.params.id, req.query || {});
+    if (!data) return res.status(404).json({ error: "Match analysis not found." });
+    res.json(data);
+  } catch (err) {
     next(err);
   }
 });

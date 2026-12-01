@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ChevronUp, Search, SlidersHorizontal, Sparkles, Ticket } from "lucide-react";
+import { BarChart3, ChevronUp, LayoutGrid, Search, SlidersHorizontal, Sparkles, Ticket } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useSlip } from "../context/SlipContext.jsx";
 import { apiFetch, formatOdds, peekApiCache } from "../lib/api.js";
@@ -11,6 +11,8 @@ import TicketPanel from "../components/ticket/TicketPanel.jsx";
 import TicketPreview, { TicketSavedDialog } from "../components/ticket/TicketPreview.jsx";
 import AutoGenSheet from "../components/ticket/AutoGenSheet.jsx";
 import MatchFilterSheet, { ActiveFilterBar } from "../components/ticket/MatchFilterSheet.jsx";
+import StatScreenerPanel from "../components/builder/StatScreenerPanel.jsx";
+import MatchThresholdModal from "../components/builder/MatchThresholdModal.jsx";
 import {
   MARKET_TABS,
   OU_LINES,
@@ -41,6 +43,8 @@ export default function GeneratorPage() {
   const favoriteLeagues = user?.favoriteLeagues || [];
 
   const saved = useMemo(loadUi, []);
+  const [builderMode, setBuilderMode] = useState(saved.builderMode || "screener"); // "screener" | "grid"
+  const [deepDiveMatchId, setDeepDiveMatchId] = useState(null);
   const [dayOffset, setDayOffset] = useState(saved.dayOffset ?? 0);
   const [tabId, setTabId] = useState(saved.tabId || "x2");
   const [line, setLine] = useState(saved.line || "2.5");
@@ -68,11 +72,11 @@ export default function GeneratorPage() {
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(UI_KEY, JSON.stringify({ dayOffset, tabId, line, openGroups }));
+      sessionStorage.setItem(UI_KEY, JSON.stringify({ builderMode, dayOffset, tabId, line, openGroups }));
     } catch {
       // ignore
     }
-  }, [dayOffset, tabId, line, openGroups]);
+  }, [builderMode, dayOffset, tabId, line, openGroups]);
 
   useEffect(() => {
     apiFetch("/api/leagues")
@@ -236,6 +240,20 @@ export default function GeneratorPage() {
     }
   };
 
+  const handleBatchAdd = useCallback(
+    (newLegs) => {
+      const merged = [...legs];
+      for (const leg of newLegs) {
+        const idx = merged.findIndex((l) => String(l.matchId) === String(leg.matchId));
+        if (idx >= 0) merged[idx] = leg;
+        else merged.push(leg);
+      }
+      replaceLegs(merged);
+      pushToast(`Added ${newLegs.length} top statistical selections to your Ticket Slip.`);
+    },
+    [legs, replaceLegs, pushToast]
+  );
+
   const openPreview = () => {
     if (legs.length === 0) return;
     setDrawerOpen(false);
@@ -253,6 +271,10 @@ export default function GeneratorPage() {
       setStake={setStake}
       oddsFmt={oddsFmt}
       onGenerate={openPreview}
+      onEditMatch={(mid) => {
+        setDrawerOpen(false);
+        setDeepDiveMatchId(mid);
+      }}
       {...extra}
     />
   );
@@ -265,10 +287,10 @@ export default function GeneratorPage() {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ECEFF4] px-4 py-3.5 dark:border-[#262B3D]">
             <div>
               <h1 className="text-base font-extrabold text-[#12141C] sm:text-lg dark:text-white">
-                AI Ticket Builder
+                Team Bet Builder &amp; AI Screener
               </h1>
               <p className="text-xs text-[#7A8291] dark:text-[#9AA1AE]">
-                Tap odds across competitions or auto-generate an accumulator by risk profile
+                Screen teams by Last 3/5/10 hit rates &amp; AI predictions, or build directly from fixture odds
               </p>
             </div>
             <button
@@ -278,6 +300,33 @@ export default function GeneratorPage() {
             >
               <Sparkles className="h-3.5 w-3.5 text-indigo-200" /> Auto-generate
             </button>
+          </div>
+
+          {/* Mode Switcher: Team Stat Screener vs Fixture Odds Grid */}
+          <div className="flex items-center gap-1.5 border-b border-[#ECEFF4] bg-white px-3 py-2 sm:px-4 dark:border-[#262B3D] dark:bg-[#1B1E2B]" role="tablist" aria-label="Builder view mode">
+            {[
+              { id: "screener", label: "Team Stat Screener", icon: BarChart3 },
+              { id: "grid", label: "Fixture Odds Grid", icon: LayoutGrid },
+            ].map(({ id: mId, label, icon: Icon }) => {
+              const active = builderMode === mId;
+              return (
+                <button
+                  key={mId}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setBuilderMode(mId)}
+                  className={`inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl text-xs font-extrabold transition sm:flex-none sm:px-4 ${
+                    active
+                      ? "bg-[#12141C] text-white dark:bg-white dark:text-[#12141C]"
+                      : "bg-[#EDF1F6] text-[#5A6270] hover:text-[#12141C] dark:bg-[#242838] dark:text-[#9AA1AE] dark:hover:text-white"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
           </div>
 
           {/* SofaScore Date Selector Bar */}
@@ -305,190 +354,206 @@ export default function GeneratorPage() {
             })}
           </div>
 
-          {/* Search + AI Filter + Market Pills */}
-          <div className="space-y-2 border-b border-[#ECEFF4] px-3 py-2.5 sm:px-4 dark:border-[#262B3D]">
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8A92A0]" />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter teams, leagues or countries..."
-                  aria-label="Search fixtures"
-                  className="h-9 w-full rounded-xl border border-[#E2E6EE] bg-[#F3F5F9] pr-3 pl-8 text-xs outline-none focus:border-[#374DF5] focus:bg-white dark:border-[#343A4F] dark:bg-[#242838]"
+          {/* Competition-Grouped Fixture Odds Grid (when in "grid" mode) */}
+          {builderMode === "grid" && (
+            <>
+              <div className="space-y-2 border-b border-[#ECEFF4] px-3 py-2.5 sm:px-4 dark:border-[#262B3D]">
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8A92A0]" />
+                    <input
+                      type="search"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder="Filter teams, leagues or countries..."
+                      aria-label="Search fixtures"
+                      className="h-9 w-full rounded-xl border border-[#E2E6EE] bg-[#F3F5F9] pr-3 pl-8 text-xs outline-none focus:border-[#374DF5] focus:bg-white dark:border-[#343A4F] dark:bg-[#242838]"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setFilterOpen(true)}
+                    aria-label="Open AI Probability Matrix and League filters"
+                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-bold transition ${
+                      activeFilterCount > 0
+                        ? "bg-[#374DF5] text-white"
+                        : "bg-[#EEF1FE] text-[#374DF5] hover:bg-[#E0E6FD] dark:bg-[#242B4D] dark:text-[#8090FF]"
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>Filters</span>
+                    {activeFilterCount > 0 && (
+                      <span className="rounded-full bg-white px-1.5 py-0.2 font-odds text-[10px] font-extrabold text-[#374DF5]">
+                        {activeFilterCount}
+                      </span>
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="no-scrollbar flex items-center gap-1 overflow-x-auto" role="tablist" aria-label="Betting market">
+                    {MARKET_TABS.map((t) => {
+                      const active = tabId === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setTabId(t.id)}
+                          className={`h-7 shrink-0 rounded-lg px-2.5 text-[11px] font-bold transition ${
+                            active
+                              ? "bg-[#12141C] text-white dark:bg-white dark:text-[#12141C]"
+                              : "bg-[#EDF1F6] text-[#5A6270] hover:text-[#12141C] dark:bg-[#242838] dark:text-[#9AA1AE]"
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      );
+                    })}
+
+                    {tabId === "ou" &&
+                      OU_LINES.map((ln) => (
+                        <button
+                          key={ln}
+                          type="button"
+                          onClick={() => setLine(ln)}
+                          className={`h-7 shrink-0 rounded-full px-2 font-odds text-[11px] font-bold ${
+                            line === ln
+                              ? "bg-[#374DF5] text-white"
+                              : "bg-[#EDF1F6] text-[#5A6270] dark:bg-[#242838] dark:text-[#9AA1AE]"
+                          }`}
+                        >
+                          {ln}
+                        </button>
+                      ))}
+                  </div>
+
+                  {groups.length > 0 && (
+                    <div className="flex items-center gap-2.5 text-[11px] font-bold text-[#374DF5] dark:text-[#6C7EFF]">
+                      <button type="button" onClick={() => setAllGroups(true)} className="hover:underline">
+                        Expand all
+                      </button>
+                      <button type="button" onClick={() => setAllGroups(false)} className="hover:underline">
+                        Collapse
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <ActiveFilterBar
+                  probKey={probKey}
+                  minProb={minProb}
+                  selectedLeagues={selectedLeagues}
+                  leagueLookup={leagueLookup}
+                  filteredCount={filteredMatchCount}
+                  totalCount={upcomingMatches.length}
+                  onOpenSheet={() => setFilterOpen(true)}
+                  onClearProb={() => setMinProb(0)}
+                  onRemoveLeague={(lid) => setSelectedLeagues((prev) => prev.filter((x) => x !== lid))}
+                  onResetAll={() => {
+                    setSelectedLeagues([]);
+                    setMinProb(0);
+                    setProbKey("ai_confidence");
+                  }}
                 />
               </div>
 
-              <button
-                type="button"
-                onClick={() => setFilterOpen(true)}
-                aria-label="Open AI Probability Matrix and League filters"
-                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-bold transition ${
-                  activeFilterCount > 0
-                    ? "bg-[#374DF5] text-white"
-                    : "bg-[#EEF1FE] text-[#374DF5] hover:bg-[#E0E6FD] dark:bg-[#242B4D] dark:text-[#8090FF]"
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                <span>Filters</span>
-                {activeFilterCount > 0 && (
-                  <span className="rounded-full bg-white px-1.5 py-0.2 font-odds text-[10px] font-extrabold text-[#374DF5]">
-                    {activeFilterCount}
-                  </span>
-                )}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="no-scrollbar flex items-center gap-1 overflow-x-auto" role="tablist" aria-label="Betting market">
-                {MARKET_TABS.map((t) => {
-                  const active = tabId === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setTabId(t.id)}
-                      className={`h-7 shrink-0 rounded-lg px-2.5 text-[11px] font-bold transition ${
-                        active
-                          ? "bg-[#12141C] text-white dark:bg-white dark:text-[#12141C]"
-                          : "bg-[#EDF1F6] text-[#5A6270] hover:text-[#12141C] dark:bg-[#242838] dark:text-[#9AA1AE]"
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  );
-                })}
-
-                {tabId === "ou" &&
-                  OU_LINES.map((ln) => (
-                    <button
-                      key={ln}
-                      type="button"
-                      onClick={() => setLine(ln)}
-                      className={`h-7 shrink-0 rounded-full px-2 font-odds text-[11px] font-bold ${
-                        line === ln
-                          ? "bg-[#374DF5] text-white"
-                          : "bg-[#EDF1F6] text-[#5A6270] dark:bg-[#242838] dark:text-[#9AA1AE]"
-                      }`}
-                    >
-                      {ln}
-                    </button>
-                  ))}
-              </div>
-
-              {groups.length > 0 && (
-                <div className="flex items-center gap-2.5 text-[11px] font-bold text-[#374DF5] dark:text-[#6C7EFF]">
-                  <button type="button" onClick={() => setAllGroups(true)} className="hover:underline">
-                    Expand all
-                  </button>
-                  <button type="button" onClick={() => setAllGroups(false)} className="hover:underline">
-                    Collapse
+              {loading ? (
+                <div className="p-2">
+                  <LoadingList rows={4} />
+                </div>
+              ) : error ? (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm text-[#D92D20]">
+                  <span>{error}</span>
+                  <button
+                    type="button"
+                    onClick={() => setReloadKey((k) => k + 1)}
+                    className="h-8 rounded-lg bg-[#D92D20] px-3 text-xs font-bold text-white"
+                  >
+                    Retry
                   </button>
                 </div>
+              ) : groups.length === 0 ? (
+                <div className="p-4">
+                  <EmptyState
+                    icon={SlidersHorizontal}
+                    title="No fixtures to show"
+                    description={
+                      query || activeFilterCount > 0
+                        ? "No matches fit your search, competition, or AI probability percentage filters."
+                        : "There are no upcoming fixtures for this date. Try another day."
+                    }
+                    action={
+                      query || activeFilterCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuery("");
+                            setSelectedLeagues([]);
+                            setMinProb(0);
+                            setProbKey("ai_confidence");
+                          }}
+                          className="h-9 rounded-xl bg-[#374DF5] px-4 text-xs font-bold text-white"
+                        >
+                          Reset filters
+                        </button>
+                      ) : null
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="divide-y-[6px] divide-[#EDF1F6] dark:divide-[#12141C]">
+                  {groups.map((g, idx) => {
+                    const open = isGroupOpen(g, idx);
+                    const selectedCount = g.items.filter((m) => legs.some((l) => String(l.matchId) === String(m.id))).length;
+                    return (
+                      <LeagueGroup
+                        key={g.leagueId}
+                        group={g}
+                        open={open}
+                        selectedCount={selectedCount}
+                        cols={columnLabels}
+                        showCols
+                        onToggle={() => setOpenGroups((prev) => ({ ...prev, [g.leagueId]: !open }))}
+                      >
+                        {g.items.map((m) => (
+                          <MatchRow
+                            key={m.id}
+                            match={m}
+                            tabId={tabId}
+                            line={line}
+                            legs={legs}
+                            oddsFmt={oddsFmt}
+                            showOdds
+                            expanded={Boolean(openRows[m.id])}
+                            onToggleExpand={() => setOpenRows((p) => ({ ...p, [m.id]: !p[m.id] }))}
+                            onPick={handlePick}
+                            activeProbFilter={activeProbMeta}
+                          />
+                        ))}
+                      </LeagueGroup>
+                    );
+                  })}
+                </div>
               )}
-            </div>
-
-            <ActiveFilterBar
-              probKey={probKey}
-              minProb={minProb}
-              selectedLeagues={selectedLeagues}
-              leagueLookup={leagueLookup}
-              filteredCount={filteredMatchCount}
-              totalCount={upcomingMatches.length}
-              onOpenSheet={() => setFilterOpen(true)}
-              onClearProb={() => setMinProb(0)}
-              onRemoveLeague={(lid) => setSelectedLeagues((prev) => prev.filter((x) => x !== lid))}
-              onResetAll={() => {
-                setSelectedLeagues([]);
-                setMinProb(0);
-                setProbKey("ai_confidence");
-              }}
-            />
-          </div>
-
-          {/* Competition-Grouped Upcoming Fixtures */}
-          {loading ? (
-            <div className="p-2">
-              <LoadingList rows={4} />
-            </div>
-          ) : error ? (
-            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm text-[#D92D20]">
-              <span>{error}</span>
-              <button
-                type="button"
-                onClick={() => setReloadKey((k) => k + 1)}
-                className="h-8 rounded-lg bg-[#D92D20] px-3 text-xs font-bold text-white"
-              >
-                Retry
-              </button>
-            </div>
-          ) : groups.length === 0 ? (
-            <div className="p-4">
-              <EmptyState
-                icon={SlidersHorizontal}
-                title="No fixtures to show"
-                description={
-                  query || activeFilterCount > 0
-                    ? "No matches fit your search, competition, or AI probability percentage filters."
-                    : "There are no upcoming fixtures for this date. Try another day."
-                }
-                action={
-                  query || activeFilterCount > 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQuery("");
-                        setSelectedLeagues([]);
-                        setMinProb(0);
-                        setProbKey("ai_confidence");
-                      }}
-                      className="h-9 rounded-xl bg-[#374DF5] px-4 text-xs font-bold text-white"
-                    >
-                      Reset filters
-                    </button>
-                  ) : null
-                }
-              />
-            </div>
-          ) : (
-            <div className="divide-y-[6px] divide-[#EDF1F6] dark:divide-[#12141C]">
-              {groups.map((g, idx) => {
-                const open = isGroupOpen(g, idx);
-                const selectedCount = g.items.filter((m) => legs.some((l) => l.matchId === m.id)).length;
-                return (
-                  <LeagueGroup
-                    key={g.leagueId}
-                    group={g}
-                    open={open}
-                    selectedCount={selectedCount}
-                    cols={columnLabels}
-                    showCols
-                    onToggle={() => setOpenGroups((prev) => ({ ...prev, [g.leagueId]: !open }))}
-                  >
-                    {g.items.map((m) => (
-                      <MatchRow
-                        key={m.id}
-                        match={m}
-                        tabId={tabId}
-                        line={line}
-                        legs={legs}
-                        oddsFmt={oddsFmt}
-                        showOdds
-                        expanded={Boolean(openRows[m.id])}
-                        onToggleExpand={() => setOpenRows((p) => ({ ...p, [m.id]: !p[m.id] }))}
-                        onPick={handlePick}
-                        activeProbFilter={activeProbMeta}
-                      />
-                    ))}
-                  </LeagueGroup>
-                );
-              })}
-            </div>
+            </>
           )}
         </div>
+
+        {/* Statz-Inspired Team & Match Stat Screener (when in "screener" mode) */}
+        {builderMode === "screener" && (
+          <StatScreenerPanel
+            dayDate={isoDate(dayOffset)}
+            selectedLeagues={selectedLeagues}
+            legs={legs}
+            oddsFmt={oddsFmt}
+            onToggleLeg={toggleLeg}
+            onBatchAdd={handleBatchAdd}
+            onOpenDeepDive={(mid) => setDeepDiveMatchId(mid)}
+          />
+        )}
       </div>
 
       {/* Desktop Sticky Ticket Panel */}
@@ -576,6 +641,15 @@ export default function GeneratorPage() {
           setSavedOpen(false);
           navigate("/app/tickets");
         }}
+      />
+
+      <MatchThresholdModal
+        matchId={deepDiveMatchId}
+        open={Boolean(deepDiveMatchId)}
+        onClose={() => setDeepDiveMatchId(null)}
+        legs={legs}
+        oddsFmt={oddsFmt}
+        onToggleLeg={toggleLeg}
       />
     </div>
   );

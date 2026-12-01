@@ -374,8 +374,8 @@ export async function fetchUpstreamGames(dayStr, userId = "", forceRefresh = fal
   return games;
 }
 
-export async function fetchUpstreamGameDetail(matchId, userId = "", forceRefresh = false) {
-  const cacheKey = `detail:${matchId}`;
+export async function fetchUpstreamRawGameDetail(matchId, userId = "", forceRefresh = false) {
+  const cacheKey = `rawdetail:${matchId}`;
   if (!forceRefresh) {
     const hit = getCached(cacheKey);
     if (hit) return hit;
@@ -385,9 +385,22 @@ export async function fetchUpstreamGameDetail(matchId, userId = "", forceRefresh
   const data = await fetchJson(url);
   const raw = Array.isArray(data.games) ? data.games[0] : null;
   if (!raw) return null;
-  const detail = normalizeUpstreamMatch(raw, true);
-  setCached(cacheKey, detail, 60 * 1000);
-  return detail;
+  const match = normalizeUpstreamMatch(raw, true);
+  const payload = { raw, match };
+  setCached(cacheKey, payload, 5 * 60 * 1000);
+  setCached(`detail:${matchId}`, match, 60 * 1000);
+  return payload;
+}
+
+export async function fetchUpstreamGameDetail(matchId, userId = "", forceRefresh = false) {
+  const cacheKey = `detail:${matchId}`;
+  if (!forceRefresh) {
+    const hit = getCached(cacheKey);
+    if (hit) return hit;
+  }
+
+  const res = await fetchUpstreamRawGameDetail(matchId, userId, forceRefresh);
+  return res?.match || null;
 }
 
 export async function fetchUpstreamLeagues(userId = "") {
