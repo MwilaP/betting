@@ -1,4 +1,6 @@
 import { dateOffset, fetchUpstreamGames, fetchUpstreamRawGameDetail } from "./upstream.js";
+import { getLatestTeamHistoriesSnapshot } from "./dataLayer/featureStore.js";
+import { normalizeName } from "./dataLayer/entityMapper.js";
 
 function num(v) {
   if (v === null || v === undefined || v === "") return null;
@@ -385,12 +387,86 @@ export async function runStatScreener(params = {}) {
     games = games.filter((g) => lSet.has(g.leagueId));
   }
 
-  const hydrated = await hydrateDetailsInBatches(games, 18);
-  const rows = [];
+  const hydratedMap = new Map();
+  for (const h of await hydrateDetailsInBatches(games, 18)) {
+    hydratedMap.set(h.match.id, h);
+  }
 
-  for (const { raw, match } of hydrated) {
-    const homeHist = parseTeamHistory(raw.h2h?.firstTeam_lastResults, raw.match_hometeam_id, match.homeTeam);
-    const awayHist = parseTeamHistory(raw.h2h?.secondTeam_lastResults, raw.match_awayteam_id, match.awayTeam);
+  const snap = getLatestTeamHistoriesSnapshot();
+  const dbHistByName = snap.byName || new Map();
+
+  const normalizeDbHistDesc = (arr) =>
+    [...(arr || [])]
+      .reverse()
+      .map((r) => ({
+        date: r.date || "",
+        league: r.league || "",
+        venue: r.venue,
+        opponent: r.opponent || "Opponent",
+        score: `${r.scored}-${r.conceded}`,
+        htScore: null,
+        scored: r.scored,
+        conceded: r.conceded,
+        totalGoals: r.scored + r.conceded,
+        htScored: null,
+        htTotal: r.htTotal ?? null,
+        btts: r.scored > 0 && r.conceded > 0,
+        cleanSheet: r.conceded === 0,
+        won: r.scored > r.conceded,
+        drawn: r.scored === r.conceded,
+        unbeaten: r.scored >= r.conceded,
+      }));
+
+  const synthesizeRawFromMatch = (m) => {
+    const mk = m.markets || {};
+    const odds_cmp = {};
+    if (mk.x2?.home) odds_cmp.odd_1 = mk.x2.home;
+    if (mk.x2?.draw) odds_cmp.odd_x = mk.x2.draw;
+    if (mk.x2?.away) odds_cmp.odd_2 = mk.x2.away;
+    if (mk.dc?.h1x) odds_cmp.odd_1x = mk.dc.h1x;
+    if (mk.dc?.h12) odds_cmp.odd_12 = mk.dc.h12;
+    if (mk.dc?.hx2) odds_cmp.odd_x2 = mk.dc.hx2;
+    if (mk.btts?.yes) odds_cmp.bts_yes = mk.btts.yes;
+    if (mk.btts?.no) odds_cmp.bts_no = mk.btts.no;
+    for (const ln of ["0.5", "1.5", "2.5", "3.5", "4.5"]) {
+      if (mk.ou?.[ln]?.over) odds_cmp[`o/u_over_+${ln}`] = mk.ou[ln].over;
+      if (mk.ou?.[ln]?.under) odds_cmp[`o/u_under_+${ln}`] = mk.ou[ln].under;
+    }
+    return {
+      odds_cmp,
+      prob: {
+        prob_HW: m.probHome,
+        prob_D: m.probDraw,
+        prob_AW: m.probAway,
+        prob_HW_D: Math.min(99, (m.probHome || 0) + (m.probDraw || 0)),
+        prob_AW_D: Math.min(99, (m.probAway || 0) + (m.probDraw || 0)),
+        prob_bts: mk.btts?.yes?.prob || 0,
+        prob_ots: mk.btts?.no?.prob || 0,
+        prob_O_1: mk.ou?.["1.5"]?.over?.prob || 0,
+        prob_O: mk.ou?.["2.5"]?.over?.prob || 0,
+        prob_O_3: mk.ou?.["3.5"]?.over?.prob || 0,
+        prob_U: mk.ou?.["2.5"]?.under?.prob || 0,
+      },
+    };
+  };
+
+  const upcomingGames = games.filter((g) => g.state !== "finished");
+  const rows = [];
+  let analyzedFixtures = 0;
+
+  for (const match of upcomingGames) {
+    const detItem = hydratedMap.get(match.id);
+    const raw = detItem?.raw || synthesizeRawFromMatch(match);
+    const homeHist = detItem
+      ? parseTeamHistory(detItem.raw.h2h?.firstTeam_lastResults, detItem.raw.match_hometeam_id, match.homeTeam)
+      : normalizeDbHistDesc(dbHistByName.get(normalizeName(match.homeTeam)));
+    const awayHist = detItem
+      ? parseTeamHistory(detItem.raw.h2h?.secondTeam_lastResults, detItem.raw.match_awayteam_id, match.awayTeam)
+      : normalizeDbHistDesc(dbHistByName.get(normalizeName(match.awayTeam)));
+
+    if (homeHist.length === 0 && awayHist.length === 0) continue;
+    analyzedFixtures++;
+    const dataSource = detItem ? "Live H2H" : "Unified DB";
 
     if (grain === "team") {
       const sides = [
@@ -467,6 +543,7 @@ export async function runStatScreener(params = {}) {
           l5HitRate: l5.hitRate,
           l10HitRate: l10.hitRate,
           trend,
+          dataSource,
         });
       }
     } else {
@@ -543,6 +620,7 @@ export async function runStatScreener(params = {}) {
         l5HitRate: l5.hitRate,
         l10HitRate: l10.hitRate,
         trend,
+        dataSource,
       });
     }
   }
@@ -570,7 +648,7 @@ export async function runStatScreener(params = {}) {
     threshold,
     window: windowSize,
     venue,
-    analyzedFixtures: hydrated.length,
+    analyzedFixtures,
     totalFixturesForDay: games.filter((g) => g.state !== "finished").length,
     totalMatched: filtered.length,
     rows: filtered,

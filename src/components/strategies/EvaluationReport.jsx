@@ -40,11 +40,18 @@ export default function EvaluationReport({ evaluation }) {
 
   if (!evaluation) return null;
 
-  const { backtest, baselineRate, robustness, walkForward, score, sampleMatches = [] } = evaluation;
+  const { backtest, baselineRate, robustness, walkForward, score, sampleCoverage, sampleMatches = [] } = evaluation;
   const liftPositive = backtest.lift >= 0;
 
   return (
     <div className="space-y-3.5">
+      {sampleCoverage && sampleCoverage.excludedInsufficientSample > 0 && (
+        <div className="rounded-xl border border-[#DCE2EC] bg-[#F7F9FC] px-3.5 py-2.5 text-xs text-[#5A6270] dark:border-[#262B3D] dark:bg-[#202434] dark:text-[#9AA1AE]">
+          <strong className="text-[#12141C] dark:text-white">Strict Sample Depth Guard:</strong> Evaluated{" "}
+          <span className="font-odds font-bold text-[#374DF5]">{sampleCoverage.eligibleVectors}</span> of{" "}
+          <span className="font-odds font-bold">{sampleCoverage.totalVectors}</span> finished matches meeting minimum prior-game requirements ({sampleCoverage.excludedInsufficientSample} early-history rows excluded; import Kaggle Transfermarkt CSVs in Saved &amp; Data Lab for multi-season depth).
+        </div>
+      )}
       {/* Composite Strategy Score + Backtest KPIs */}
       <div className="sofa-card overflow-hidden p-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#ECEFF4] pb-3.5 dark:border-[#262B3D]">

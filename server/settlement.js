@@ -33,6 +33,28 @@ export function gradeLeg(leg, match) {
   const pick = String(leg.pick || "").trim();
   const pickLower = pick.toLowerCase();
 
+  // 1b. Team Goals (e.g. "Home Over 0.5", "Away Over 1.5", "Home Under 2.5")
+  const teamGoalsMatch = /^(home|away)\s+(over|under)\s*\+?(\d+(?:\.\d+)?)/i.exec(pickLower);
+  if (market.includes("team goals") || teamGoalsMatch) {
+    const mSide = teamGoalsMatch || /(home|away).*?(over|under)\s*\+?(\d+(?:\.\d+)?)/i.exec(`${market} ${pickLower}`);
+    if (mSide) {
+      const sideScore = mSide[1].toLowerCase() === "home" ? h : a;
+      const dir = mSide[2].toLowerCase();
+      const line = Number(mSide[3]);
+      if (Number.isFinite(line)) {
+        if (sideScore === line) return "push";
+        return dir === "over" ? (sideScore > line ? "won" : "lost") : (sideScore < line ? "won" : "lost");
+      }
+    }
+  }
+
+  // 1c. Draw No Bet (DNB)
+  if (market.includes("draw no bet") || market === "dnb" || pickLower.includes("dnb")) {
+    if (h === a) return "push";
+    if (pickLower.includes("home") || pickLower.startsWith("1")) return h > a ? "won" : "lost";
+    if (pickLower.includes("away") || pickLower.startsWith("2")) return a > h ? "won" : "lost";
+  }
+
   // 1. Over / Under
   const ou = parseOverUnder(pick, market);
   if (ou) {

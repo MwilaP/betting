@@ -1,7 +1,52 @@
-import { SlidersHorizontal, Sparkles, Trash2, X } from "lucide-react";
+import { AlertTriangle, ShieldCheck, SlidersHorizontal, Sparkles, Trash2, X } from "lucide-react";
 import { formatOdds } from "../../lib/api.js";
 import { TeamBadge } from "./OddsButton.jsx";
 import { combinedOdds, winProbability } from "./ticketUtils.js";
+
+function analyzeSlipHealth(legs, totalOdds) {
+  if (!legs.length) return null;
+  const warnings = [];
+  const leagueCounts = new Map();
+  let sumEdge = 0;
+  let edgeCount = 0;
+
+  for (const l of legs) {
+    if (l.leagueName) {
+      leagueCounts.set(l.leagueName, (leagueCounts.get(l.leagueName) || 0) + 1);
+    }
+    const implied = l.odds > 1.01 ? 100 / l.odds : null;
+    if (typeof l.hitRate === "number" && implied) {
+      const edge = l.hitRate - implied;
+      sumEdge += edge;
+      edgeCount++;
+      if (edge < -3) {
+        warnings.push(`${l.homeTeam}: hist ${l.hitRate}% is below ${Math.round(implied)}% implied odds`);
+      }
+    }
+    if (typeof l.sampleSize === "number" && l.sampleSize > 0 && l.sampleSize < 8) {
+      warnings.push(`${l.homeTeam}: small sample (${l.sampleSize}m)`);
+    }
+    if (l.robustnessStatus === "WARNING") {
+      warnings.push(`${l.strategyName || l.homeTeam}: strategy has robustness warning`);
+    }
+  }
+
+  for (const [lg, cnt] of leagueCounts.entries()) {
+    if (cnt >= 3) warnings.push(`Correlated risk: ${cnt} legs from ${lg}`);
+  }
+  if (legs.length >= 6) warnings.push(`High variance: ${legs.length}-leg accumulator compounds risk`);
+  else if (totalOdds >= 15) warnings.push(`High multiplier (${totalOdds.toFixed(2)}x) increases variance`);
+
+  const riskLevel =
+    legs.length >= 6 || totalOdds >= 15 || warnings.length >= 2
+      ? "Aggressive"
+      : legs.length >= 4 || totalOdds >= 6 || warnings.length === 1
+        ? "Moderate"
+        : "Low Risk";
+
+  const avgEdge = edgeCount > 0 ? Math.round(sumEdge / edgeCount) : null;
+  return { riskLevel, avgEdge, warnings: warnings.slice(0, 3) };
+}
 
 const STAKE_PRESETS = ["5", "10", "25", "50", "100"];
 
@@ -131,6 +176,11 @@ export default function TicketPanel({
                     {l.market} ·{" "}
                     <span className="font-bold text-[#374DF5] dark:text-[#6C7EFF]">{l.pick}</span>
                   </span>
+                  {l.strategyName && (
+                    <span className="rounded bg-[#EEF1FE] px-1 py-0.2 font-odds text-[9px] font-extrabold text-[#374DF5] dark:bg-[#242B4D] dark:text-[#8090FF]">
+                      {l.strategyName}
+                    </span>
+                  )}
                   {typeof l.hitRate === "number" && (
                     <span className="rounded bg-[#EAFBF1] px-1 py-0.2 font-odds text-[9px] font-extrabold text-[#0F9D58] dark:bg-emerald-500/15 dark:text-emerald-400">
                       Hist {l.hitRate}%
@@ -177,6 +227,51 @@ export default function TicketPanel({
         <>
           <StakeField stake={stake} setStake={setStake} />
           <TicketTotals legs={legs} stake={stake} oddsFmt={oddsFmt} />
+          {(() => {
+            const health = analyzeSlipHealth(legs, combinedOdds(legs));
+            if (!health) return null;
+            const riskStyle =
+              health.riskLevel === "Low Risk"
+                ? "bg-[#EAFBF1] text-[#0F9D58]"
+                : health.riskLevel === "Moderate"
+                  ? "bg-[#EEF1FE] text-[#374DF5]"
+                  : "bg-amber-400/20 text-amber-700 dark:text-amber-300";
+            return (
+              <div className="rounded-xl border border-[#E5E9F0] bg-[#F7F9FC] p-2.5 text-[11px] dark:border-[#262B3D] dark:bg-[#202434]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 font-bold text-[#12141C] dark:text-white">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[#374DF5]" />
+                    Ticket Risk Validator
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {health.avgEdge !== null && (
+                      <span
+                        className={`font-odds text-[10px] font-extrabold ${
+                          health.avgEdge >= 0 ? "text-[#0F9D58]" : "text-[#D92D20]"
+                        }`}
+                      >
+                        Edge {health.avgEdge >= 0 ? "+" : ""}
+                        {health.avgEdge}%
+                      </span>
+                    )}
+                    <span className={`rounded-full px-2 py-0.5 font-odds text-[10px] font-extrabold ${riskStyle}`}>
+                      {health.riskLevel}
+                    </span>
+                  </div>
+                </div>
+                {health.warnings.length > 0 && (
+                  <ul className="mt-1.5 space-y-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                    {health.warnings.map((w, idx) => (
+                      <li key={idx} className="flex items-start gap-1">
+                        <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                        <span>{w}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            );
+          })()}
         </>
       )}
 

@@ -111,3 +111,29 @@ create policy "Users can manage own ticket legs"
       where t.id = ticket_legs.ticket_id and t.user_id = auth.uid()
     )
   );
+
+-- 4. Optional Strategy Attribution columns on Ticket Legs (safe idempotent upgrade)
+alter table public.ticket_legs add column if not exists source_type text default '';
+alter table public.ticket_legs add column if not exists strategy_id text default '';
+alter table public.ticket_legs add column if not exists strategy_name text default '';
+
+-- 5. Saved User Betting Strategies
+create table if not exists public.user_strategies (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null,
+  description text not null default '',
+  objective text not null,
+  conditions_json jsonb not null default '[]'::jsonb,
+  evaluation_json jsonb not null default '{}'::jsonb,
+  is_approved boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.user_strategies enable row level security;
+
+create policy "Users can manage own strategies"
+  on public.user_strategies for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);

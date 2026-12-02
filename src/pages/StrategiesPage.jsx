@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Activity,
+  AlertTriangle,
   BookmarkCheck,
   CheckCircle2,
   Database,
   FlaskConical,
+  FolderUp,
   Play,
   RefreshCw,
   Save,
@@ -12,10 +15,12 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Ticket,
   Trash2,
   Upload,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
+import { useSlip } from "../context/SlipContext.jsx";
 import { apiFetch } from "../lib/api.js";
 import { EmptyState, LoadingList } from "../components/UI.jsx";
 import ConditionBuilder from "../components/strategies/ConditionBuilder.jsx";
@@ -31,6 +36,8 @@ const TABS = [
 
 export default function StrategiesPage() {
   const { user, pushToast } = useAuth();
+  const { replaceLegs } = useSlip();
+  const navigate = useNavigate();
   const oddsFmt = user?.oddsFormat || "decimal";
 
   const [tab, setTab] = useState("builder");
@@ -65,17 +72,24 @@ export default function StrategiesPage() {
 
   // Saved Strategies & Historical DB Lab state
   const [savedStrategies, setSavedStrategies] = useState([]);
+  const [dataHealth, setDataHealth] = useState(null);
+  const [kaggleDirPath, setKaggleDirPath] = useState("");
+  const [kaggleCutoff, setKaggleCutoff] = useState("2026-06-12");
+  const [importingKaggleDir, setImportingKaggleDir] = useState(false);
+  const [syncingApiFootball, setSyncingApiFootball] = useState(false);
   const [syncingDb, setSyncingDb] = useState(false);
   const [importingCsv, setImportingCsv] = useState(false);
 
   const loadMetaAndSaved = useCallback(async () => {
     try {
-      const [mRes, sRes] = await Promise.all([
+      const [mRes, sRes, hRes] = await Promise.all([
         apiFetch("/api/strategies/meta"),
         apiFetch("/api/strategies"),
+        apiFetch("/api/data/health").catch(() => null),
       ]);
       setMeta(mRes);
       setSavedStrategies(sRes.strategies || []);
+      if (hRes?.health) setDataHealth(hRes.health);
     } catch (err) {
       pushToast(err.message || "Could not load Strategy Engine metadata.", "error");
     } finally {
@@ -260,6 +274,85 @@ export default function StrategiesPage() {
       setImportingCsv(false);
       e.target.value = "";
     }
+  };
+
+  const handleImportKaggleDir = async () => {
+    if (!kaggleDirPath.trim()) {
+      pushToast("Enter the local folder path containing your Kaggle CSV files.", "error");
+      return;
+    }
+    setImportingKaggleDir(true);
+    try {
+      const res = await apiFetch("/api/data/import/kaggle-dir", {
+        method: "POST",
+        body: { dirPath: kaggleDirPath.trim(), cutoffDate: kaggleCutoff },
+      });
+      if (res.health) setDataHealth(res.health);
+      pushToast(`Imported ${res.report?.counts?.gamesImported?.toLocaleString() || 0} Kaggle fixtures.`);
+    } catch (err) {
+      pushToast(err.message || "Kaggle directory import failed.", "error");
+    } finally {
+      setImportingKaggleDir(false);
+    }
+  };
+
+  const handleSyncApiFootball = async () => {
+    setSyncingApiFootball(true);
+    try {
+      const res = await apiFetch("/api/data/sync/api-football", { method: "POST", body: {} });
+      if (res.health) setDataHealth(res.health);
+      if (res.result?.configured === false) {
+        pushToast(res.result.message, "info");
+      } else {
+        pushToast(
+          `API-Football synced ${res.result?.upserted || 0} fixtures (+${res.result?.statsFetched || 0} match stats).`
+        );
+      }
+    } catch (err) {
+      pushToast(err.message || "API-Football sync failed.", "error");
+    } finally {
+      setSyncingApiFootball(false);
+    }
+  };
+
+  const handleBuildTicketFromSignals = () => {
+    const candidates = (signalResult?.signals || []).filter((s) => s.marketContext?.odd);
+    const seen = new Set();
+    const picked = [];
+    for (const sig of candidates) {
+      if (seen.has(String(sig.matchId))) continue;
+      seen.add(String(sig.matchId));
+      picked.push({
+        matchId: String(sig.matchId),
+        leagueId: sig.leagueId || "",
+        leagueName: sig.leagueName || "",
+        countryName: sig.countryName || "",
+        homeTeam: sig.homeTeam,
+        awayTeam: sig.awayTeam,
+        homeBadge: sig.homeBadge,
+        awayBadge: sig.awayBadge,
+        matchDate: sig.matchDate,
+        kickoffTime: sig.kickoffTime,
+        market: sig.marketContext.market,
+        pick: sig.marketContext.pick,
+        odds: sig.marketContext.odd,
+        confidence: sig.confidenceScore,
+        hitRate: sig.validation?.historicalHitRate,
+        sampleSize: sig.validation?.historicalSample,
+        robustnessStatus: sig.validation?.robustnessStatus,
+        sourceType: "strategy",
+        strategyId: sig.strategyId,
+        strategyName: sig.strategyName,
+      });
+      if (picked.length >= 4) break;
+    }
+    if (!picked.length) {
+      pushToast("No qualifying signals currently have live bookmaker odds.", "error");
+      return;
+    }
+    replaceLegs(picked);
+    pushToast(`Loaded ${picked.length} Strategy Signals into your Ticket Builder.`);
+    navigate("/app/generator");
   };
 
   if (metaLoading) return <LoadingList rows={4} />;
@@ -610,11 +703,28 @@ export default function StrategiesPage() {
             />
           ) : (
             <div className="space-y-3">
-              <div className="px-1 text-xs font-bold text-[#5A6270] dark:text-[#9AA1AE]">
-                Found {signalResult.signals.length} Statistical Signal{signalResult.signals.length === 1 ? "" : "s"} across {signalResult.evaluatedMatches} analyzed fixtures
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <span className="text-xs font-bold text-[#5A6270] dark:text-[#9AA1AE]">
+                  Found {signalResult.signals.length} Statistical Signal{signalResult.signals.length === 1 ? "" : "s"} across {signalResult.evaluatedMatches} analyzed fixtures
+                </span>
+                {signalResult.signals.some((s) => s.marketContext?.odd) && (
+                  <button
+                    type="button"
+                    onClick={handleBuildTicketFromSignals}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#0F9D58] px-3 text-xs font-extrabold text-white hover:bg-[#0C854A]"
+                  >
+                    <Ticket className="h-3.5 w-3.5" />
+                    <span>Build Ticket from Top Signals</span>
+                  </button>
+                )}
               </div>
               {signalResult.signals.map((sig) => (
-                <SignalCard key={sig.signalId} signal={sig} oddsFmt={oddsFmt} />
+                <SignalCard
+                  key={sig.signalId}
+                  signal={sig}
+                  oddsFmt={oddsFmt}
+                  onAdded={() => pushToast(`Added ${sig.homeTeam} vs ${sig.awayTeam} (${sig.objectiveBanner}) to Ticket Slip.`)}
+                />
               ))}
             </div>
           )}
@@ -750,6 +860,93 @@ export default function StrategiesPage() {
                 className="sr-only"
               />
             </label>
+
+            {/* Unified Hybrid Data Infrastructure & Quality Panel */}
+            <div className="border-t border-[#ECEFF4] pt-3 dark:border-[#262B3D] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-extrabold text-[#12141C] dark:text-white">
+                  Hybrid Data Health (Kaggle + API-Football)
+                </span>
+                <span className="rounded-full bg-[#EEF1FE] px-2 py-0.5 font-odds text-[10px] font-bold text-[#374DF5]">
+                  {dataHealth?.apiFootballStatus?.configured ? "API Key Active" : "API Key Optional"}
+                </span>
+              </div>
+
+              {dataHealth?.statCoverage && (
+                <div className="space-y-1.5">
+                  {dataHealth.statCoverage.map((sc) => (
+                    <div key={sc.id} className="rounded-lg bg-[#F7F9FC] px-2.5 py-1.5 text-[11px] dark:bg-[#202434]">
+                      <div className="flex items-center justify-between font-bold">
+                        <span className="text-[#12141C] dark:text-white">{sc.label}</span>
+                        <span className={`font-odds ${sc.coveragePct > 0 ? "text-[#0F9D58]" : "text-[#8A92A0]"}`}>
+                          {sc.coveragePct}% ({sc.availableFixtures.toLocaleString()})
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-[#7A8291] dark:text-[#9AA1AE]">
+                        Sources: {sc.sources.join(" · ")}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5 rounded-xl bg-[#F7F9FC] p-2.5 dark:bg-[#202434]">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#12141C] dark:text-white">
+                  <FolderUp className="h-3.5 w-3.5 text-[#374DF5]" />
+                  Kaggle Transfermarkt Folder Import
+                </div>
+                <input
+                  type="text"
+                  value={kaggleDirPath}
+                  onChange={(e) => setKaggleDirPath(e.target.value)}
+                  placeholder="C:\data\player-scores"
+                  className="h-8 w-full rounded-lg border border-[#DCE2EC] bg-white px-2.5 text-[11px] outline-none focus:border-[#374DF5] dark:border-[#32384E] dark:bg-[#161925]"
+                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={kaggleCutoff}
+                    onChange={(e) => setKaggleCutoff(e.target.value)}
+                    aria-label="Kaggle cutoff date"
+                    className="h-8 w-28 rounded-lg border border-[#DCE2EC] bg-white px-2 font-odds text-[11px] dark:border-[#32384E] dark:bg-[#161925]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleImportKaggleDir}
+                    disabled={importingKaggleDir}
+                    className="h-8 flex-1 rounded-lg bg-[#12141C] text-[11px] font-bold text-white hover:bg-[#374DF5] disabled:opacity-50 dark:bg-[#374DF5]"
+                  >
+                    {importingKaggleDir ? "Importing..." : "Import Folder"}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSyncApiFootball}
+                disabled={syncingApiFootball}
+                className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[#DCE2EC] bg-white text-[11px] font-extrabold text-[#12141C] hover:border-[#374DF5] disabled:opacity-50 dark:border-[#32384E] dark:bg-[#202434] dark:text-white"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 text-[#374DF5] ${syncingApiFootball ? "animate-spin" : ""}`} />
+                <span>
+                  {syncingApiFootball
+                    ? "Syncing API-Football..."
+                    : `Sync API-Football (${dataHealth?.apiFootballStatus?.requestsUsedToday || 0}/${dataHealth?.apiFootballStatus?.dailyLimit || 100} req)`}
+                </span>
+              </button>
+
+              {dataHealth?.openIssues?.length > 0 && (
+                <div className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[10px] text-amber-800 dark:text-amber-300">
+                  <div className="flex items-center gap-1 font-extrabold">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    {dataHealth.openIssues.length} Data Quality Notice(s)
+                  </div>
+                  <div className="mt-0.5 truncate">
+                    Latest: {dataHealth.openIssues[0].issue_type} ({dataHealth.openIssues[0].provider})
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -43,6 +43,14 @@ import {
   fetchUpstreamGames,
   fetchUpstreamLeagues,
 } from "./upstream.js";
+import { importKaggleDirectory, DEFAULT_KAGGLE_CUTOFF } from "./dataLayer/kaggleImporter.js";
+import {
+  mirrorAzazaGamesToCanonical,
+  startControlledSyncScheduler,
+  syncFixturesForDate,
+} from "./dataLayer/apiFootballSync.js";
+import { getDataHealthReport, runDataQualityAudit } from "./dataLayer/dataValidator.js";
+import { invalidateFeatureStore, rebuildRollingFeaturesMaterialized } from "./dataLayer/featureStore.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -420,6 +428,13 @@ app.get("/api/matches", requireUser, async (req, res, next) => {
       matches = await fetchUpstreamGames(dateOffset(0));
     }
 
+    // Non-blocking mirror into unified canonical fixtures table
+    try {
+      mirrorAzazaGamesToCanonical(matches);
+    } catch {
+      // non-fatal
+    }
+
     const leagueSet = new Set(
       [
         ...(league ? [String(league).trim()] : []),
@@ -600,6 +615,68 @@ app.delete("/api/strategies/:id", requireUser, (req, res) => {
   res.json({ ok: true });
 });
 
+// ---------- UNIFIED FOOTBALL DATA INFRASTRUCTURE (KAGGLE + API-FOOTBALL + QUALITY) ----------
+app.get("/api/data/health", requireUser, async (_req, res, next) => {
+  try {
+    await syncHistoricalDatabase(false);
+    res.json({ health: getDataHealthReport() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/data/audit", requireUser, (_req, res, next) => {
+  try {
+    const audit = runDataQualityAudit();
+    res.json({ audit, health: getDataHealthReport() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/data/import/kaggle-dir", requireUser, async (req, res, next) => {
+  try {
+    const dirPath = String(req.body?.dirPath || "").trim();
+    const cutoffDate = String(req.body?.cutoffDate || DEFAULT_KAGGLE_CUTOFF).trim();
+    if (!dirPath) {
+      return res.status(400).json({ error: "Provide the local directory path containing the Kaggle CSV files." });
+    }
+    const report = await importKaggleDirectory({
+      dirPath,
+      cutoffDate,
+      onCompleted: async () => {
+        invalidateFeatureStore();
+        rebuildRollingFeaturesMaterialized(3000);
+        runDataQualityAudit();
+      },
+    });
+    res.json({ report, health: getDataHealthReport() });
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
+    next(err);
+  }
+});
+
+app.post("/api/data/sync/api-football", requireUser, async (req, res, next) => {
+  try {
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.day || ""))
+      ? String(req.body.day)
+      : dateOffset(0);
+    const result = await syncFixturesForDate(day, {
+      fetchStats: req.body?.fetchStats !== false,
+      maxStatsCalls: Math.max(0, Math.min(40, Number(req.body?.maxStatsCalls ?? 20))),
+      onUpdated: async () => {
+        invalidateFeatureStore();
+        rebuildRollingFeaturesMaterialized(2000);
+      },
+    });
+    res.json({ result, health: getDataHealthReport() });
+  } catch (err) {
+    if (err.status === 400 || err.status === 429) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+
 // ---------- SAVED TICKETS + AUTO-SETTLEMENT & BANKROLL SUMMARY ----------
 async function loadAndSyncUserTickets(req, forceRefresh = false) {
   if (req.authMode === "supabase") {
@@ -691,6 +768,9 @@ async function loadAndSyncUserTickets(req, forceRefresh = false) {
       odds: l.odds,
       confidence: l.confidence,
       outcome: l.outcome,
+      sourceType: l.source_type || "",
+      strategyId: l.strategy_id || "",
+      strategyName: l.strategy_name || "",
     })),
   }));
 
@@ -753,6 +833,9 @@ app.post("/api/tickets", requireUser, async (req, res, next) => {
       odds: Number(l.odds || 1.5),
       confidence: Number(l.confidence || 70),
       outcome: String(l.outcome || "pending"),
+      sourceType: String(l.sourceType || ""),
+      strategyId: String(l.strategyId || ""),
+      strategyName: String(l.strategyName || ""),
     }));
 
     const totalOdds = Number(normalizedLegs.reduce((acc, l) => acc * l.odds, 1).toFixed(2));
@@ -804,11 +887,11 @@ app.post("/api/tickets", requireUser, async (req, res, next) => {
     `).run(ticketId, req.userProfile.id, cleanName, totalOdds, winProbability, cleanStake, potentialPayout, "pending", String(notes || "").trim(), now);
 
     const insertLeg = db.prepare(`
-      INSERT INTO saved_ticket_legs (id, ticket_id, match_id, home_team, away_team, league_name, match_date, kickoff_time, market, pick, odds, confidence, outcome)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO saved_ticket_legs (id, ticket_id, match_id, home_team, away_team, league_name, match_date, kickoff_time, market, pick, odds, confidence, outcome, source_type, strategy_id, strategy_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const l of normalizedLegs) {
-      insertLeg.run(crypto.randomUUID(), ticketId, l.matchId, l.homeTeam, l.awayTeam, l.leagueName, l.matchDate, l.kickoffTime, l.market, l.pick, l.odds, l.confidence, l.outcome);
+      insertLeg.run(crypto.randomUUID(), ticketId, l.matchId, l.homeTeam, l.awayTeam, l.leagueName, l.matchDate, l.kickoffTime, l.market, l.pick, l.odds, l.confidence, l.outcome, l.sourceType, l.strategyId, l.strategyName);
     }
     res.status(201).json({ id: ticketId, message: "Ticket saved successfully." });
   } catch (err) {
@@ -847,5 +930,12 @@ app.use((err, _req, res, _next) => {
 });
 
 app.listen(PORT, "127.0.0.1", () => {
-  console.log(`AlphaSport AI API running on http://127.0.0.1:${PORT} (auth: ${isSupabaseConfigured ? "supabase" : "local-sqlite"}, data: azazasport-live)`);
+  console.log(`AlphaSport AI API running on http://127.0.0.1:${PORT} (auth: ${isSupabaseConfigured ? "supabase" : "local-sqlite"}, data: unified-hybrid)`);
+  startControlledSyncScheduler(async () => {
+    await syncHistoricalDatabase(false);
+    const todayGames = await fetchUpstreamGames(dateOffset(0)).catch(() => []);
+    if (todayGames.length) mirrorAzazaGamesToCanonical(todayGames);
+    rebuildRollingFeaturesMaterialized(2000);
+    runDataQualityAudit();
+  });
 });

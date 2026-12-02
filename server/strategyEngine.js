@@ -1,18 +1,18 @@
 import crypto from "node:crypto";
 import { db } from "./db.js";
 import { dateOffset, fetchUpstreamGames, fetchUpstreamRawGameDetail } from "./upstream.js";
-
-const UPSTREAM_BASE =
-  process.env.UPSTREAM_API_BASE ||
-  "https://www.azazasport.eu/clients/main/apps/ai1/appApi.php";
-
-const PERIODS = [
-  { id: "l3", label: "Last 3 matches", short: "L3", n: 3 },
-  { id: "l5", label: "Last 5 matches", short: "L5", n: 5 },
-  { id: "l10", label: "Last 10 matches", short: "L10", n: 10 },
-  { id: "l15", label: "Last 15 matches", short: "L15", n: 15 },
-  { id: "season", label: "Season", short: "Season", n: 999 },
-];
+import {
+  MIN_WINDOW_SAMPLES,
+  PERIODS,
+  buildMatchFeatureVector,
+  classifyOppTier,
+  computeTeamPeriodStats,
+  getLatestTeamHistoriesSnapshot,
+  getUnifiedFeatureVectors,
+  invalidateFeatureStore,
+} from "./dataLayer/featureStore.js";
+import { normalizeName } from "./dataLayer/entityMapper.js";
+import { getDataHealthReport } from "./dataLayer/dataValidator.js";
 
 export const OBJECTIVES = [
   // Match Result
@@ -286,6 +286,14 @@ export const STAT_CATALOG = {
     { id: "win_streak", group: "Consistency & Streaks", label: "Current Win Streak", kind: "int", unit: "g", defaultVal: 2, step: 1, min: 0, max: 15 },
     { id: "loss_streak", group: "Consistency & Streaks", label: "Current Losing Streak", kind: "int", unit: "g", defaultVal: 2, step: 1, min: 0, max: 15 },
     { id: "unbeaten_streak", group: "Consistency & Streaks", label: "Current Unbeaten Streak", kind: "int", unit: "g", defaultVal: 3, step: 1, min: 0, max: 20 },
+
+    // Data-Gated Extended Metrics (Kaggle / API-Football)
+    { id: "avg_ht_goals", group: "Extended (Data-Gated)", label: "1st-Half Match Goals Avg", kind: "decimal", unit: "", defaultVal: 1.2, step: 0.1, min: 0, max: 4 },
+    { id: "ht_over_05_pct", group: "Extended (Data-Gated)", label: "1st-Half Over 0.5 %", kind: "pct", unit: "%", defaultVal: 70, step: 5, min: 0, max: 100 },
+    { id: "avg_cards", group: "Extended (Data-Gated)", label: "Team Cards Avg (Kaggle + API)", kind: "decimal", unit: "", defaultVal: 2.0, step: 0.2, min: 0, max: 8 },
+    { id: "avg_shots_on_target", group: "Extended (Data-Gated)", label: "Shots on Target Avg (API-Football)", kind: "decimal", unit: "", defaultVal: 4.5, step: 0.3, min: 0, max: 15 },
+    { id: "avg_corners", group: "Extended (Data-Gated)", label: "Corners Avg (API-Football)", kind: "decimal", unit: "", defaultVal: 5.0, step: 0.5, min: 0, max: 15 },
+    { id: "player_goal_involvement_pct", group: "Extended (Data-Gated)", label: "Top Player Goal Share % (Kaggle)", kind: "pct", unit: "%", defaultVal: 40, step: 5, min: 0, max: 100 },
   ],
   combined: [
     { id: "combined_avg_goals", group: "Combined Match", label: "Combined Average Goals", kind: "decimal", unit: "", defaultVal: 2.7, step: 0.1, min: 0, max: 7 },
@@ -410,10 +418,20 @@ function statMetaFor(target, statId) {
 
 // ---------- HISTORICAL DATABASE SYNC & KAGGLE CSV IMPORTER ----------
 
-let featureVectorCache = null;
+const UPSTREAM_BASE =
+  process.env.UPSTREAM_API_BASE ||
+  "https://www.azazasport.eu/clients/main/apps/ai1/appApi.php";
 
 function invalidateFeatureCache() {
-  featureVectorCache = null;
+  invalidateFeatureStore();
+}
+
+function teamPpgBefore(hist) {
+  const slice = (hist || []).slice(-10);
+  if (!slice.length) return 1.35;
+  let pts = 0;
+  for (const g of slice) pts += g.scored > g.conceded ? 3 : g.scored === g.conceded ? 1 : 0;
+  return pts / slice.length;
 }
 
 function upsertMatchesTx(rows) {
@@ -701,274 +719,23 @@ export function importHistoricalCsv(csvText) {
 }
 
 export function getDatasetSummary() {
-  const agg = db
-    .prepare(`
-      SELECT
-        COUNT(*) AS totalMatches,
-        COUNT(DISTINCT league_name) AS leagueCount,
-        COUNT(DISTINCT season) AS seasonCount,
-        MIN(match_date) AS minDate,
-        MAX(match_date) AS maxDate
-      FROM historical_matches
-    `)
-    .get();
-
-  const teamCount =
-    db
-      .prepare(`
-        SELECT COUNT(*) AS c FROM (
-          SELECT home_team AS t FROM historical_matches
-          UNION
-          SELECT away_team AS t FROM historical_matches
-        )
-      `)
-      .get()?.c || 0;
-
+  const vectors = getUnifiedFeatureVectors();
+  const health = getDataHealthReport();
+  const minD = health.dateRange.minDate;
+  const maxD = health.dateRange.maxDate;
   return {
-    totalMatches: agg?.totalMatches || 0,
-    leagueCount: agg?.leagueCount || 0,
-    seasonCount: agg?.seasonCount || 0,
-    teamCount,
-    minDate: agg?.minDate || null,
-    maxDate: agg?.maxDate || null,
-    featureVectorCount: featureVectorCache?.vectors?.length || 0,
+    totalMatches: health.counts.finishedFixtures || 0,
+    leagueCount: health.counts.competitions || 0,
+    seasonCount: health.dateRange.seasonCount || 0,
+    teamCount: health.counts.teams || 0,
+    minDate: minD,
+    maxDate: maxD,
+    featureVectorCount: vectors.length,
   };
-}
-
-// ---------- COMPONENT 1: STATISTICAL LIBRARY (L3 / L5 / L10 / L15 / SEASON) ----------
-
-function computeTeamPeriodStats(history, periodN, targetVenue) {
-  const slice = history.slice(-periodN);
-  const n = slice.length;
-  if (n === 0) return null;
-
-  let pts = 0, wins = 0, draws = 0, losses = 0;
-  let scored = 0, conceded = 0, totalGoals = 0;
-  let o05 = 0, o15 = 0, o25 = 0, o35 = 0, u15 = 0, u25 = 0;
-  let btts = 0, cs = 0, fts = 0;
-
-  let vN = 0, vPts = 0, vWins = 0, vScored = 0, vConceded = 0, vO25 = 0, vBtts = 0;
-  let topN = 0, topPts = 0, botN = 0, botPts = 0, simN = 0, simPts = 0;
-
-  const totalsArr = [];
-
-  for (const g of slice) {
-    const gp = g.scored > g.conceded ? 3 : g.scored === g.conceded ? 1 : 0;
-    pts += gp;
-    if (gp === 3) wins++;
-    else if (gp === 1) draws++;
-    else losses++;
-
-    scored += g.scored;
-    conceded += g.conceded;
-    const tot = g.scored + g.conceded;
-    totalGoals += tot;
-    totalsArr.push(tot);
-
-    if (tot >= 1) o05++;
-    if (tot >= 2) o15++;
-    if (tot >= 3) o25++;
-    if (tot >= 4) o35++;
-    if (tot <= 1) u15++;
-    if (tot <= 2) u25++;
-    if (g.scored > 0 && g.conceded > 0) btts++;
-    if (g.conceded === 0) cs++;
-    if (g.scored === 0) fts++;
-
-    if (g.venue === targetVenue) {
-      vN++;
-      vPts += gp;
-      if (gp === 3) vWins++;
-      vScored += g.scored;
-      vConceded += g.conceded;
-      if (tot >= 3) vO25++;
-      if (g.scored > 0 && g.conceded > 0) vBtts++;
-    }
-
-    if (g.oppTier === "top") {
-      topN++;
-      topPts += gp;
-    } else if (g.oppTier === "bottom") {
-      botN++;
-      botPts += gp;
-    } else if (g.oppTier === "similar") {
-      simN++;
-      simPts += gp;
-    }
-  }
-
-  const meanTot = totalGoals / n;
-  const variance = totalsArr.reduce((acc, v) => acc + (v - meanTot) ** 2, 0) / n;
-  const stdDev = Math.sqrt(variance);
-
-  // Current streaks computed backward from the most recent game
-  let winStreak = 0;
-  for (let i = slice.length - 1; i >= 0 && slice[i].scored > slice[i].conceded; i--) winStreak++;
-  let lossStreak = 0;
-  for (let i = slice.length - 1; i >= 0 && slice[i].scored < slice[i].conceded; i--) lossStreak++;
-  let unbeatenStreak = 0;
-  for (let i = slice.length - 1; i >= 0 && slice[i].scored >= slice[i].conceded; i--) unbeatenStreak++;
-
-  return {
-    sample: n,
-    ppg: round2(pts / n),
-    win_pct: pct(wins, n),
-    draw_pct: pct(draws, n),
-    loss_pct: pct(losses, n),
-    avg_scored: round2(scored / n),
-    avg_conceded: round2(conceded / n),
-    avg_total_goals: round2(meanTot),
-    over_05_pct: pct(o05, n),
-    over_15_pct: pct(o15, n),
-    over_25_pct: pct(o25, n),
-    over_35_pct: pct(o35, n),
-    under_15_pct: pct(u15, n),
-    under_25_pct: pct(u25, n),
-    btts_pct: pct(btts, n),
-    clean_sheet_pct: pct(cs, n),
-    failed_to_score_pct: pct(fts, n),
-
-    // Home / Away venue splits (fall back cleanly to overall if venue sample is empty)
-    venue_ppg: vN > 0 ? round2(vPts / vN) : round2(pts / n),
-    venue_win_pct: vN > 0 ? pct(vWins, vN) : pct(wins, n),
-    venue_avg_scored: vN > 0 ? round2(vScored / vN) : round2(scored / n),
-    venue_avg_conceded: vN > 0 ? round2(vConceded / vN) : round2(conceded / n),
-    venue_over_25_pct: vN > 0 ? pct(vO25, vN) : pct(o25, n),
-    venue_btts_pct: vN > 0 ? pct(vBtts, vN) : pct(btts, n),
-
-    // Opponent Strength splits
-    vs_top_ppg: topN > 0 ? round2(topPts / topN) : round2(pts / n),
-    vs_bottom_ppg: botN > 0 ? round2(botPts / botN) : round2(pts / n),
-    vs_similar_ppg: simN > 0 ? round2(simPts / simN) : round2(pts / n),
-
-    // Consistency & Streaks
-    goals_std_dev: round2(stdDev),
-    scoring_consistency_pct: pct(n - fts, n),
-    clean_sheet_consistency_pct: pct(cs, n),
-    win_streak: winStreak,
-    loss_streak: lossStreak,
-    unbeaten_streak: unbeatenStreak,
-  };
-}
-
-// ---------- COMPONENT 2: MATCH FEATURE ENGINE (CHRONOLOGICAL, ZERO LEAKAGE) ----------
-
-function buildMatchFeatureVector(homeHistory, awayHistory) {
-  const home = {};
-  const away = {};
-  const combined = {};
-
-  for (const p of PERIODS) {
-    const hs = computeTeamPeriodStats(homeHistory, p.n, "H");
-    const as = computeTeamPeriodStats(awayHistory, p.n, "A");
-    home[p.id] = hs;
-    away[p.id] = as;
-
-    if (hs && as) {
-      combined[p.id] = {
-        combined_avg_goals: round2((hs.avg_total_goals + as.avg_total_goals) / 2),
-        expected_goals_blend: round2(
-          (hs.avg_scored + as.avg_conceded + as.avg_scored + hs.avg_conceded) / 2
-        ),
-        combined_over_25_avg: Math.round((hs.over_25_pct + as.over_25_pct) / 2),
-        combined_over_15_avg: Math.round((hs.over_15_pct + as.over_15_pct) / 2),
-        combined_under_25_avg: Math.round((hs.under_25_pct + as.under_25_pct) / 2),
-        combined_btts_avg: Math.round((hs.btts_pct + as.btts_pct) / 2),
-        ppg_diff: round2(hs.ppg - as.ppg),
-        venue_ppg_diff: round2(hs.venue_ppg - as.venue_ppg),
-        home_attack_vs_away_def: round2((hs.avg_scored + as.avg_conceded) / 2),
-        away_attack_vs_home_def: round2((as.avg_scored + hs.avg_conceded) / 2),
-        combined_std_dev: round2((hs.goals_std_dev + as.goals_std_dev) / 2),
-      };
-    } else {
-      combined[p.id] = null;
-    }
-  }
-
-  return { home, away, combined };
-}
-
-function teamPpgBefore(hist) {
-  if (!hist || hist.length === 0) return 1.35;
-  const slice = hist.slice(-10);
-  const pts = slice.reduce(
-    (acc, g) => acc + (g.scored > g.conceded ? 3 : g.scored === g.conceded ? 1 : 0),
-    0
-  );
-  return pts / slice.length;
-}
-
-function classifyOppTier(oppPpg, ownPpg) {
-  if (oppPpg >= 1.75) return "top";
-  if (oppPpg <= 1.05) return "bottom";
-  if (Math.abs(oppPpg - ownPpg) <= 0.35) return "similar";
-  return "mid";
 }
 
 function getHistoricalFeatureVectors() {
-  const count = db.prepare("SELECT COUNT(*) AS c FROM historical_matches").get()?.c || 0;
-  if (featureVectorCache && featureVectorCache.count === count) {
-    return featureVectorCache.vectors;
-  }
-
-  const rows = db
-    .prepare(
-      `SELECT id, match_date, season, league_id, league_name, country_name,
-              home_team, away_team, home_score, away_score
-       FROM historical_matches
-       ORDER BY match_date ASC, id ASC`
-    )
-    .all();
-
-  const teamHistory = new Map();
-  const vectors = [];
-
-  for (const m of rows) {
-    const hk = normTeamKey(m.home_team);
-    const ak = normTeamKey(m.away_team);
-    const hHist = teamHistory.get(hk) || [];
-    const aHist = teamHistory.get(ak) || [];
-
-    // Compute pre-match feature vector ONLY before appending current match (zero data leakage)
-    if (hHist.length >= 2 && aHist.length >= 2) {
-      vectors.push({
-        id: m.id,
-        matchDate: m.match_date,
-        season: m.season || deriveSeason(m.match_date),
-        leagueId: m.league_id,
-        leagueName: m.league_name,
-        homeTeam: m.home_team,
-        awayTeam: m.away_team,
-        homeScore: m.home_score,
-        awayScore: m.away_score,
-        features: buildMatchFeatureVector(hHist, aHist),
-      });
-    }
-
-    const hPpg = teamPpgBefore(hHist);
-    const aPpg = teamPpgBefore(aHist);
-
-    hHist.push({
-      venue: "H",
-      scored: m.home_score,
-      conceded: m.away_score,
-      oppTier: classifyOppTier(aPpg, hPpg),
-    });
-    aHist.push({
-      venue: "A",
-      scored: m.away_score,
-      conceded: m.home_score,
-      oppTier: classifyOppTier(hPpg, aPpg),
-    });
-
-    if (hHist.length > 35) hHist.shift();
-    if (aHist.length > 35) aHist.shift();
-    teamHistory.set(hk, hHist);
-    teamHistory.set(ak, aHist);
-  }
-
-  featureVectorCache = { count, vectors };
-  return vectors;
+  return getUnifiedFeatureVectors();
 }
 
 // ---------- CONDITION EVALUATION & STRATEGY BACKTEST ----------
@@ -1196,16 +963,18 @@ function runWalkForwardTest(vectors, objectiveObj, conditions, baselineRate) {
     };
   }
 
-  const seasons = [...new Set(vectors.map((v) => v.season))].sort();
+  // Require >= 4 seasons that EACH contain >= 100 eligible vectors before using season-by-season mode
+  const substantialSeasons = [...new Set(vectors.map((v) => v.season).filter(Boolean))]
+    .sort()
+    .map((s) => ({ label: s, items: vectors.filter((v) => v.season === s) }))
+    .filter((b) => b.items.length >= 100);
+
   let buckets = [];
   let mode = "chronological";
 
-  if (seasons.length >= 4) {
+  if (substantialSeasons.length >= 4) {
     mode = "season-by-season";
-    buckets = seasons.map((s) => ({
-      label: s,
-      items: vectors.filter((v) => v.season === s),
-    }));
+    buckets = substantialSeasons;
   } else {
     const chunk = Math.floor(vectors.length / 4);
     for (let i = 0; i < 4; i++) {
@@ -1348,6 +1117,9 @@ export async function evaluateStrategy({ objective = "over_25", conditions = [] 
   const matched = cleanConds.length
     ? vectors.filter((v) => matchesConditions(v.features, cleanConds))
     : vectors;
+  const eligibleVectors = cleanConds.length
+    ? vectors.filter((v) => cleanConds.every((c) => readFeatureValue(v.features, c) !== null)).length
+    : vectors.length;
   const backtest = runSubsetMetrics(matched, objectiveObj);
   const lift = round2(backtest.hitRate - baselineRate);
 
@@ -1386,6 +1158,12 @@ export async function evaluateStrategy({ objective = "over_25", conditions = [] 
     objectiveLabel: objectiveObj.label,
     conditions: cleanConds,
     totalDatasetVectors: vectors.length,
+    sampleCoverage: {
+      eligibleVectors,
+      totalVectors: vectors.length,
+      excludedInsufficientSample: Math.max(0, vectors.length - eligibleVectors),
+      minWindowSamples: MIN_WINDOW_SAMPLES,
+    },
     baselineRate,
     backtest: {
       ...backtest,
@@ -1613,48 +1391,48 @@ export async function discoverStrategies({ objective = "over_25", minSample = 35
 
 // ---------- LIVE FEATURE GENERATOR & STATISTICAL SIGNAL RUNNER ----------
 
-function buildDbTeamHistoryMap() {
-  const rows = db
-    .prepare(
-      `SELECT match_date, home_team, away_team, home_score, away_score
-       FROM historical_matches
-       ORDER BY match_date ASC, id ASC`
-    )
-    .all();
+function resolveMarketOddFromGame(game, raw, obj) {
+  const rawOdd = obj.oddKey ? Number(raw?.odds_cmp?.[obj.oddKey]?.odd) : null;
+  if (rawOdd && rawOdd > 1.01) return round2(rawOdd);
 
-  const map = new Map();
-  for (const m of rows) {
-    const hk = normTeamKey(m.home_team);
-    const ak = normTeamKey(m.away_team);
-    const hArr = map.get(hk) || [];
-    const aArr = map.get(ak) || [];
-    const hPpg = teamPpgBefore(hArr);
-    const aPpg = teamPpgBefore(aArr);
-
-    hArr.push({
-      date: m.match_date,
-      venue: "H",
-      scored: m.home_score,
-      conceded: m.away_score,
-      oppTier: classifyOppTier(aPpg, hPpg),
-    });
-    aArr.push({
-      date: m.match_date,
-      venue: "A",
-      scored: m.away_score,
-      conceded: m.home_score,
-      oppTier: classifyOppTier(hPpg, aPpg),
-    });
-    if (hArr.length > 35) hArr.shift();
-    if (aArr.length > 35) aArr.shift();
-    map.set(hk, hArr);
-    map.set(ak, aArr);
+  const mk = game?.markets || {};
+  switch (obj.id) {
+    case "home_win":
+      return mk.x2?.home?.odd || null;
+    case "draw":
+      return mk.x2?.draw?.odd || null;
+    case "away_win":
+      return mk.x2?.away?.odd || null;
+    case "double_chance_1x":
+      return mk.dc?.h1x?.odd || null;
+    case "double_chance_x2":
+      return mk.dc?.hx2?.odd || null;
+    case "over_05":
+      return mk.ou?.["0.5"]?.over?.odd || null;
+    case "over_15":
+      return mk.ou?.["1.5"]?.over?.odd || null;
+    case "over_25":
+      return mk.ou?.["2.5"]?.over?.odd || null;
+    case "over_35":
+      return mk.ou?.["3.5"]?.over?.odd || null;
+    case "under_15":
+      return mk.ou?.["1.5"]?.under?.odd || null;
+    case "under_25":
+      return mk.ou?.["2.5"]?.under?.odd || null;
+    case "under_35":
+      return mk.ou?.["3.5"]?.under?.odd || null;
+    case "btts_yes":
+      return mk.btts?.yes?.odd || null;
+    case "btts_no":
+      return mk.btts?.no?.odd || null;
+    default:
+      return null;
   }
-  return map;
 }
 
-function mergeUpstreamLastResults(dbHist, rawResults, teamId, teamName) {
-  const cleanName = normTeamKey(teamName);
+function mergeUpstreamLastResults(dbHist, rawResults, teamId, teamName, ppgByName) {
+  const cleanName = normalizeName(teamName);
+  const ownPpg = ppgByName?.get(cleanName) ?? teamPpgBefore(dbHist);
   const byDateScore = new Map();
   for (const r of dbHist || []) {
     byDateScore.set(`${r.date}:${r.scored}-${r.conceded}`, r);
@@ -1666,9 +1444,13 @@ function mergeUpstreamLastResults(dbHist, rawResults, teamId, teamName) {
     if (hs === null || as === null || !m.match_date) continue;
     const isHome =
       (teamId && String(m.match_hometeam_id) === String(teamId)) ||
-      normTeamKey(m.match_hometeam_name) === cleanName;
+      normalizeName(m.match_hometeam_name) === cleanName;
     const scored = isHome ? hs : as;
     const conceded = isHome ? as : hs;
+    const oppName = isHome ? m.match_awayteam_name : m.match_hometeam_name;
+    const oppPpg = ppgByName?.get(normalizeName(oppName)) ?? 1.35;
+    const htH = intOrNull(m.match_hometeam_halftime_score);
+    const htA = intOrNull(m.match_awayteam_halftime_score);
     const key = `${m.match_date}:${scored}-${conceded}`;
     if (!byDateScore.has(key)) {
       byDateScore.set(key, {
@@ -1676,7 +1458,13 @@ function mergeUpstreamLastResults(dbHist, rawResults, teamId, teamName) {
         venue: isHome ? "H" : "A",
         scored,
         conceded,
-        oppTier: "similar",
+        totalGoals: scored + conceded,
+        htTotal: htH !== null && htA !== null ? htH + htA : null,
+        shotsOnTarget: null,
+        corners: null,
+        cards: null,
+        topPlayerShare: null,
+        oppTier: classifyOppTier(oppPpg, ownPpg),
       });
     }
   }
@@ -1686,12 +1474,14 @@ function mergeUpstreamLastResults(dbHist, rawResults, teamId, teamName) {
 
 export async function generateLiveSignals({ userId, day, strategyId, objective, conditions }) {
   await syncHistoricalDatabase(false);
-  const dbHistMap = buildDbTeamHistoryMap();
+  const snap = getLatestTeamHistoriesSnapshot();
+  const dbHistMap = snap.byName;
+  const ppgByName = snap.ppgByName;
 
   const targetDay = /^\d{4}-\d{2}-\d{2}$/.test(String(day || "")) ? String(day) : dateOffset(0);
-  const games = (await fetchUpstreamGames(targetDay)).filter((g) => g.state !== "finished").slice(0, 22);
+  // Evaluate ALL non-finished fixtures for the target day (no arbitrary 22-match cap!)
+  const games = (await fetchUpstreamGames(targetDay)).filter((g) => g.state !== "finished");
 
-  // Determine active strategies to evaluate against live fixtures
   let strategiesToRun = [];
   if (strategyId) {
     const saved = db
@@ -1737,42 +1527,57 @@ export async function generateLiveSignals({ userId, day, strategyId, objective, 
   if (strategiesToRun.length === 0) {
     return {
       day: targetDay,
+      totalFixtures: games.length,
       evaluatedMatches: 0,
       signals: [],
       message: "No approved strategies found yet. Backtest & approve a strategy or evaluate your draft.",
     };
   }
 
-  // Hydrate upcoming match details in controlled batches so every live fixture has complete L3/L5/L10/L15 features
-  const hydratedMatches = [];
-  for (let i = 0; i < games.length; i += 6) {
-    const slice = games.slice(i, i + 6);
+  // Unified DB-first hydration: compute features immediately from SQLite histories,
+  // and only call upstream match detail for a bounded batch when a team lacks >= 5 DB games.
+  const needHydration = [];
+  const rawDetailById = new Map();
+  for (const m of games) {
+    const hDb = dbHistMap.get(normalizeName(m.homeTeam)) || [];
+    const aDb = dbHistMap.get(normalizeName(m.awayTeam)) || [];
+    if (hDb.length < 5 || aDb.length < 5) needHydration.push(m);
+  }
+  const toHydrate = needHydration
+    .sort((a, b) => (b.starRating || 0) - (a.starRating || 0) || (b.confidence || 0) - (a.confidence || 0))
+    .slice(0, 24);
+
+  for (let i = 0; i < toHydrate.length; i += 6) {
+    const slice = toHydrate.slice(i, i + 6);
     const batch = await Promise.all(
       slice.map((m) => fetchUpstreamRawGameDetail(m.id).catch(() => null))
     );
     for (let j = 0; j < slice.length; j++) {
-      const m = slice[j];
-      const det = batch[j]?.raw;
-      const homeMerged = mergeUpstreamLastResults(
-        dbHistMap.get(normTeamKey(m.homeTeam)),
-        det?.h2h?.firstTeam_lastResults,
-        det?.match_hometeam_id,
-        m.homeTeam
-      );
-      const awayMerged = mergeUpstreamLastResults(
-        dbHistMap.get(normTeamKey(m.awayTeam)),
-        det?.h2h?.secondTeam_lastResults,
-        det?.match_awayteam_id,
-        m.awayTeam
-      );
-      if (homeMerged.length < 2 || awayMerged.length < 2) continue;
-
-      hydratedMatches.push({
-        match: m,
-        raw: det || null,
-        features: buildMatchFeatureVector(homeMerged, awayMerged),
-      });
+      if (batch[j]?.raw) rawDetailById.set(slice[j].id, batch[j].raw);
     }
+  }
+
+  const hydratedMatches = [];
+  for (const m of games) {
+    const det = rawDetailById.get(m.id) || null;
+    const hDb = dbHistMap.get(normalizeName(m.homeTeam)) || [];
+    const aDb = dbHistMap.get(normalizeName(m.awayTeam)) || [];
+    const homeMerged = det
+      ? mergeUpstreamLastResults(hDb, det.h2h?.firstTeam_lastResults, det.match_hometeam_id, m.homeTeam, ppgByName)
+      : hDb;
+    const awayMerged = det
+      ? mergeUpstreamLastResults(aDb, det.h2h?.secondTeam_lastResults, det.match_awayteam_id, m.awayTeam, ppgByName)
+      : aDb;
+    if (homeMerged.length < 3 || awayMerged.length < 3) continue;
+
+    hydratedMatches.push({
+      match: m,
+      raw: det,
+      homePriorGames: homeMerged.length,
+      awayPriorGames: awayMerged.length,
+      sourceLabel: hDb.length >= 5 && aDb.length >= 5 ? "Unified DB" : "DB + Live H2H",
+      features: buildMatchFeatureVector(homeMerged, awayMerged),
+    });
   }
 
   const signals = [];
@@ -1810,15 +1615,15 @@ export async function generateLiveSignals({ userId, day, strategyId, objective, 
             ? "MODERATE"
             : "WATCH";
 
-      // Separate optional market odds context (never conflated with Statistical Signal)
-      const oddsEntry = obj.oddKey ? item.raw?.odds_cmp?.[obj.oddKey] : null;
-      const marketOdd = Number(oddsEntry?.odd) > 1.01 ? round2(Number(oddsEntry.odd)) : null;
+      const marketOdd = resolveMarketOddFromGame(item.match, item.raw, obj);
 
       signals.push({
         signalId: `${strat.id}:${item.match.id}`,
         strategyId: strat.id,
         strategyName: strat.name,
         matchId: item.match.id,
+        leagueId: item.match.leagueId,
+        countryName: item.match.countryName,
         homeTeam: item.match.homeTeam,
         awayTeam: item.match.awayTeam,
         homeBadge: item.match.teamHomeBadge,
@@ -1834,6 +1639,11 @@ export async function generateLiveSignals({ userId, day, strategyId, objective, 
         signalStrength,
         confidenceScore: scoreTotal,
         supportingFactors,
+        dataCompleteness: {
+          homePriorGames: item.homePriorGames,
+          awayPriorGames: item.awayPriorGames,
+          source: item.sourceLabel,
+        },
         validation: {
           robustnessStatus: robustStatus,
           walkForwardPassed: wfPassed,
@@ -1858,6 +1668,7 @@ export async function generateLiveSignals({ userId, day, strategyId, objective, 
 
   return {
     day: targetDay,
+    totalFixtures: games.length,
     evaluatedMatches: hydratedMatches.length,
     strategiesEvaluated: strategiesToRun.length,
     signals,

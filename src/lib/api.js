@@ -72,9 +72,25 @@ export async function apiFetch(path, options = {}) {
   if (!cacheable) {
     const res = await rawFetchJson(path, options);
     if (method !== "GET") {
-      if (path.startsWith("/api/tickets")) invalidateApiCache("/api/tickets");
-      else if (path.startsWith("/api/leagues")) invalidateApiCache("/api/leagues");
-      else invalidateApiCache();
+      if (
+        path.startsWith("/api/strategies/evaluate") ||
+        path.startsWith("/api/strategies/discover") ||
+        path.startsWith("/api/strategies/signals") ||
+        path.startsWith("/api/data/audit")
+      ) {
+        // Read-only analytical POST endpoints: preserve cached fixtures/leagues
+      } else if (path.startsWith("/api/tickets")) {
+        invalidateApiCache("/api/tickets");
+      } else if (path.startsWith("/api/leagues")) {
+        invalidateApiCache("/api/leagues");
+      } else if (path.startsWith("/api/strategies")) {
+        invalidateApiCache("/api/strategies");
+      } else if (path.startsWith("/api/data")) {
+        invalidateApiCache("/api/data");
+        invalidateApiCache("/api/strategies");
+      } else {
+        invalidateApiCache();
+      }
     }
     return res;
   }

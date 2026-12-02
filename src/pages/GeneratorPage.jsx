@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { BarChart3, ChevronUp, LayoutGrid, Search, SlidersHorizontal, Sparkles, Ticket } from "lucide-react";
+import { Activity, BarChart3, ChevronUp, LayoutGrid, Search, SlidersHorizontal, Sparkles, Ticket } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useSlip } from "../context/SlipContext.jsx";
 import { apiFetch, formatOdds, peekApiCache } from "../lib/api.js";
@@ -13,6 +13,7 @@ import AutoGenSheet from "../components/ticket/AutoGenSheet.jsx";
 import MatchFilterSheet, { ActiveFilterBar } from "../components/ticket/MatchFilterSheet.jsx";
 import StatScreenerPanel from "../components/builder/StatScreenerPanel.jsx";
 import MatchThresholdModal from "../components/builder/MatchThresholdModal.jsx";
+import SignalCard from "../components/strategies/SignalCard.jsx";
 import {
   MARKET_TABS,
   OU_LINES,
@@ -63,12 +64,35 @@ export default function GeneratorPage() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [leagues, setLeagues] = useState(() => peekApiCache("/api/leagues")?.leagues || []);
+  const [strategySignals, setStrategySignals] = useState([]);
+  const [signalsLoading, setSignalsLoading] = useState(false);
+  const [signalsMessage, setSignalsMessage] = useState("");
   const [stake, setStake] = useState("10");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [autoOpen, setAutoOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedOpen, setSavedOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setSignalsLoading(true);
+    apiFetch("/api/strategies/signals", { method: "POST", body: { day: isoDate(dayOffset) } })
+      .then((res) => {
+        if (!active) return;
+        setStrategySignals(res.signals || []);
+        setSignalsMessage(res.message || "");
+      })
+      .catch(() => {
+        if (active) setStrategySignals([]);
+      })
+      .finally(() => {
+        if (active) setSignalsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [dayOffset]);
 
   useEffect(() => {
     try {
@@ -227,6 +251,9 @@ export default function GeneratorPage() {
             pick: l.pick,
             odds: l.odds,
             confidence: l.confidence,
+            sourceType: l.sourceType || "",
+            strategyId: l.strategyId || "",
+            strategyName: l.strategyName || "",
           })),
         },
       });
@@ -302,10 +329,15 @@ export default function GeneratorPage() {
             </button>
           </div>
 
-          {/* Mode Switcher: Team Stat Screener vs Fixture Odds Grid */}
-          <div className="flex items-center gap-1.5 border-b border-[#ECEFF4] bg-white px-3 py-2 sm:px-4 dark:border-[#262B3D] dark:bg-[#1B1E2B]" role="tablist" aria-label="Builder view mode">
+          {/* Mode Switcher: Team Stat Screener vs Strategy Signals vs Fixture Odds Grid */}
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-[#ECEFF4] bg-white px-3 py-2 sm:px-4 dark:border-[#262B3D] dark:bg-[#1B1E2B]" role="tablist" aria-label="Builder view mode">
             {[
               { id: "screener", label: "Team Stat Screener", icon: BarChart3 },
+              {
+                id: "signals",
+                label: `Strategy Signals${strategySignals.length ? ` (${strategySignals.length})` : ""}`,
+                icon: Activity,
+              },
               { id: "grid", label: "Fixture Odds Grid", icon: LayoutGrid },
             ].map(({ id: mId, label, icon: Icon }) => {
               const active = builderMode === mId;
@@ -553,6 +585,46 @@ export default function GeneratorPage() {
             onBatchAdd={handleBatchAdd}
             onOpenDeepDive={(mid) => setDeepDiveMatchId(mid)}
           />
+        )}
+
+        {/* Strategy Signals Mode (direct Strategy Builder -> Ticket Builder feed) */}
+        {builderMode === "signals" && (
+          <div className="space-y-3">
+            {signalsLoading ? (
+              <LoadingList rows={4} />
+            ) : strategySignals.length === 0 ? (
+              <div className="sofa-card p-4">
+                <EmptyState
+                  icon={Activity}
+                  title="No approved Strategy Signals for this day"
+                  description={
+                    signalsMessage ||
+                    "Approve a strategy in Strategy Builder -> Saved & Data Lab, and qualifying fixtures will stream directly here."
+                  }
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => navigate("/app/strategies")}
+                      className="h-9 rounded-xl bg-[#374DF5] px-4 text-xs font-bold text-white"
+                    >
+                      Open Strategy Builder
+                    </button>
+                  }
+                />
+              </div>
+            ) : (
+              strategySignals.map((sig) => (
+                <SignalCard
+                  key={sig.signalId}
+                  signal={sig}
+                  oddsFmt={oddsFmt}
+                  onAdded={() =>
+                    pushToast(`Added ${sig.homeTeam} vs ${sig.awayTeam} (${sig.objectiveBanner}) to Ticket Slip.`)
+                  }
+                />
+              ))
+            )}
+          </div>
         )}
       </div>
 
