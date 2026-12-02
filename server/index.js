@@ -20,6 +20,21 @@ import {
 } from "./auth.js";
 import { generateTicket } from "./generator.js";
 import { buildMatchBetBuilder, runStatScreener } from "./betBuilder.js";
+import {
+  OBJECTIVES,
+  STAT_CATALOG,
+  STRATEGY_TEMPLATES,
+  deleteUserStrategy,
+  discoverStrategies,
+  evaluateStrategy,
+  generateLiveSignals,
+  getDatasetSummary,
+  importHistoricalCsv,
+  listUserStrategies,
+  saveUserStrategy,
+  syncHistoricalDatabase,
+  updateUserStrategy,
+} from "./strategyEngine.js";
 import { computePerformanceSummary, syncAndEnrichTickets } from "./settlement.js";
 import { isSupabaseConfigured, supabaseAdmin, verifySupabaseRequest } from "./supabase.js";
 import {
@@ -33,7 +48,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
 
-app.use(express.json({ limit: "1mb" }));
+app.use((req, res, next) =>
+  express.json({ limit: req.path === "/api/strategies/dataset/import" ? "10mb" : "1mb" })(
+    req,
+    res,
+    next
+  )
+);
 app.use(cookieParser());
 
 function mapSupabaseProfile(p) {
@@ -483,6 +504,100 @@ app.get("/api/bet-builder/match/:id", requireUser, async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// ---------- STRATEGY BUILDER, DISCOVERY ENGINE, ROBUSTNESS & LIVE STATISTICAL SIGNALS ----------
+app.get("/api/strategies/meta", requireUser, async (_req, res, next) => {
+  try {
+    await syncHistoricalDatabase(false);
+    res.json({
+      objectives: OBJECTIVES.map(({ evaluate: _ev, ...rest }) => rest),
+      statCatalog: STAT_CATALOG,
+      templates: STRATEGY_TEMPLATES,
+      dataset: getDatasetSummary(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/strategies/dataset/sync", requireUser, async (_req, res, next) => {
+  try {
+    const dataset = await syncHistoricalDatabase(true);
+    res.json({ dataset });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/strategies/dataset/import", requireUser, (req, res, next) => {
+  try {
+    const result = importHistoricalCsv(req.body?.csvText || "");
+    res.json(result);
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
+    next(err);
+  }
+});
+
+app.post("/api/strategies/evaluate", requireUser, async (req, res, next) => {
+  try {
+    const evaluation = await evaluateStrategy(req.body || {});
+    res.json({ evaluation });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/strategies/discover", requireUser, async (req, res, next) => {
+  try {
+    const discovery = await discoverStrategies(req.body || {});
+    res.json({ discovery });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/strategies/signals", requireUser, async (req, res, next) => {
+  try {
+    const result = await generateLiveSignals({
+      userId: req.userProfile.id,
+      ...(req.body || {}),
+    });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get("/api/strategies", requireUser, (req, res) => {
+  res.json({ strategies: listUserStrategies(req.userProfile.id) });
+});
+
+app.post("/api/strategies", requireUser, async (req, res, next) => {
+  try {
+    const strategy = await saveUserStrategy(req.userProfile.id, req.body || {});
+    res.status(201).json({ strategy });
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
+    next(err);
+  }
+});
+
+app.patch("/api/strategies/:id", requireUser, async (req, res, next) => {
+  try {
+    const strategy = await updateUserStrategy(req.userProfile.id, req.params.id, req.body || {});
+    res.json({ strategy });
+  } catch (err) {
+    if (err.status === 400 || err.status === 404) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+
+app.delete("/api/strategies/:id", requireUser, (req, res) => {
+  const deleted = deleteUserStrategy(req.userProfile.id, req.params.id);
+  if (!deleted) return res.status(404).json({ error: "Strategy not found." });
+  res.json({ ok: true });
 });
 
 // ---------- SAVED TICKETS + AUTO-SETTLEMENT & BANKROLL SUMMARY ----------

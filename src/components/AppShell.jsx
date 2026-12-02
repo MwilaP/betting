@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Crown,
   Flame,
+  FlaskConical,
   Globe,
   LogOut,
   Moon,
@@ -26,6 +27,7 @@ import TicketPreview, { TicketSavedDialog } from "./ticket/TicketPreview.jsx";
 const topDesktopNav = [
   { to: "/app", label: "SCORES", icon: Activity, end: true },
   { to: "/app/generator", label: "BUILDER", icon: Sparkles },
+  { to: "/app/strategies", label: "STRATEGIES", icon: FlaskConical },
   { to: "/app/vip", label: "VIP TIPS", icon: Crown },
   { to: "/app/tickets", label: "MY TICKETS", icon: Ticket },
   { to: "/app/leagues", label: "COMPETITIONS", icon: Globe },
@@ -33,6 +35,7 @@ const topDesktopNav = [
 
 const mobileSubStrip = [
   { to: "/app", label: "Football", icon: Activity, end: true },
+  { to: "/app/strategies", label: "Strategies", icon: FlaskConical },
   { to: "/app/vip", label: "VIP Tips", icon: Crown },
   { to: "/app/generator", label: "Builder", icon: Sparkles },
   { to: "/app/leagues", label: "Competitions", icon: Globe },

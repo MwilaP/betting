@@ -77,6 +77,43 @@ db.exec(`
     confidence INTEGER NOT NULL DEFAULT 70,
     outcome TEXT NOT NULL DEFAULT 'pending'
   );
+
+  CREATE TABLE IF NOT EXISTS historical_matches (
+    id TEXT PRIMARY KEY,
+    match_date TEXT NOT NULL,
+    season TEXT NOT NULL DEFAULT '',
+    league_id TEXT NOT NULL DEFAULT '',
+    league_name TEXT NOT NULL DEFAULT '',
+    country_name TEXT NOT NULL DEFAULT '',
+    home_team TEXT NOT NULL,
+    away_team TEXT NOT NULL,
+    home_score INTEGER NOT NULL,
+    away_score INTEGER NOT NULL,
+    ht_home_score INTEGER,
+    ht_away_score INTEGER,
+    source TEXT NOT NULL DEFAULT 'upstream',
+    imported_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_hist_date ON historical_matches(match_date);
+  CREATE INDEX IF NOT EXISTS idx_hist_home ON historical_matches(home_team);
+  CREATE INDEX IF NOT EXISTS idx_hist_away ON historical_matches(away_team);
+  CREATE INDEX IF NOT EXISTS idx_hist_league ON historical_matches(league_id);
+
+  CREATE TABLE IF NOT EXISTS user_strategies (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    objective TEXT NOT NULL,
+    conditions_json TEXT NOT NULL,
+    evaluation_json TEXT NOT NULL DEFAULT '{}',
+    is_approved INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_strat_user ON user_strategies(user_id);
 `);
 
 // Safe migration for existing SQLite databases created before upstream_user_id was added
