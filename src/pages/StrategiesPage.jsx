@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Activity,
@@ -8,7 +8,9 @@ import {
   Database,
   FlaskConical,
   FolderUp,
+  Minus,
   Play,
+  Plus,
   RefreshCw,
   Save,
   SearchCode,
@@ -69,6 +71,7 @@ export default function StrategiesPage() {
   const [signalSource, setSignalSource] = useState("draft"); // "draft" | "approved"
   const [loadingSignals, setLoadingSignals] = useState(false);
   const [signalResult, setSignalResult] = useState(null);
+  const [signalTicketCount, setSignalTicketCount] = useState(5);
 
   // Saved Strategies & Historical DB Lab state
   const [savedStrategies, setSavedStrategies] = useState([]);
@@ -314,43 +317,54 @@ export default function StrategiesPage() {
     }
   };
 
-  const handleBuildTicketFromSignals = () => {
+  const uniquePlayableSignals = useMemo(() => {
     const candidates = (signalResult?.signals || []).filter((s) => s.marketContext?.odd);
     const seen = new Set();
-    const picked = [];
+    const out = [];
     for (const sig of candidates) {
-      if (seen.has(String(sig.matchId))) continue;
-      seen.add(String(sig.matchId));
-      picked.push({
-        matchId: String(sig.matchId),
-        leagueId: sig.leagueId || "",
-        leagueName: sig.leagueName || "",
-        countryName: sig.countryName || "",
-        homeTeam: sig.homeTeam,
-        awayTeam: sig.awayTeam,
-        homeBadge: sig.homeBadge,
-        awayBadge: sig.awayBadge,
-        matchDate: sig.matchDate,
-        kickoffTime: sig.kickoffTime,
-        market: sig.marketContext.market,
-        pick: sig.marketContext.pick,
-        odds: sig.marketContext.odd,
-        confidence: sig.confidenceScore,
-        hitRate: sig.validation?.historicalHitRate,
-        sampleSize: sig.validation?.historicalSample,
-        robustnessStatus: sig.validation?.robustnessStatus,
-        sourceType: "strategy",
-        strategyId: sig.strategyId,
-        strategyName: sig.strategyName,
-      });
-      if (picked.length >= 4) break;
+      const mid = String(sig.matchId);
+      if (seen.has(mid)) continue;
+      seen.add(mid);
+      out.push(sig);
     }
-    if (!picked.length) {
+    return out;
+  }, [signalResult]);
+
+  const handleBuildTicketFromSignals = (customCount = null) => {
+    if (!uniquePlayableSignals.length) {
       pushToast("No qualifying signals currently have live bookmaker odds.", "error");
       return;
     }
+    const desired = Math.max(1, Number(customCount ?? signalTicketCount) || 1);
+    const picked = uniquePlayableSignals.slice(0, desired).map((sig) => ({
+      matchId: String(sig.matchId),
+      leagueId: sig.leagueId || "",
+      leagueName: sig.leagueName || "",
+      countryName: sig.countryName || "",
+      homeTeam: sig.homeTeam,
+      awayTeam: sig.awayTeam,
+      homeBadge: sig.homeBadge,
+      awayBadge: sig.awayBadge,
+      matchDate: sig.matchDate,
+      kickoffTime: sig.kickoffTime,
+      market: sig.marketContext.market,
+      pick: sig.marketContext.pick,
+      odds: sig.marketContext.odd,
+      confidence: sig.confidenceScore,
+      hitRate: sig.validation?.historicalHitRate,
+      sampleSize: sig.validation?.historicalSample,
+      robustnessStatus: sig.validation?.robustnessStatus,
+      sourceType: "strategy",
+      strategyId: sig.strategyId,
+      strategyName: sig.strategyName,
+    }));
+
     replaceLegs(picked);
-    pushToast(`Loaded ${picked.length} Strategy Signals into your Ticket Builder.`);
+    pushToast(
+      picked.length < desired
+        ? `Loaded ${picked.length} Strategy Signal(s) into your Ticket Builder (${uniquePlayableSignals.length} available with live odds).`
+        : `Loaded ${picked.length} Strategy Signal(s) into your Ticket Builder.`
+    );
     navigate("/app/generator");
   };
 
@@ -702,19 +716,70 @@ export default function StrategiesPage() {
             />
           ) : (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="sofa-card flex flex-wrap items-center justify-between gap-2.5 p-3">
                 <span className="text-xs font-bold text-[#5A6270] dark:text-[#9AA1AE]">
-                  Found {signalResult.signals.length} Statistical Signal{signalResult.signals.length === 1 ? "" : "s"} across {signalResult.evaluatedMatches} analyzed fixtures
+                  Found {signalResult.signals.length} Statistical Signal{signalResult.signals.length === 1 ? "" : "s"} (
+                  <strong className="text-[#12141C] dark:text-white">{uniquePlayableSignals.length}</strong> unique match
+                  {uniquePlayableSignals.length === 1 ? "" : "es"} with live odds across {signalResult.evaluatedMatches} fixtures)
                 </span>
-                {signalResult.signals.some((s) => s.marketContext?.odd) && (
-                  <button
-                    type="button"
-                    onClick={handleBuildTicketFromSignals}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#0F9D58] px-3 text-xs font-extrabold text-white hover:bg-[#0C854A]"
-                  >
-                    <Ticket className="h-3.5 w-3.5" />
-                    <span>Build Ticket from Top Signals</span>
-                  </button>
+                {uniquePlayableSignals.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex h-8 items-center rounded-xl border border-[#DCE2EC] bg-[#F7F9FC] dark:border-[#32384E] dark:bg-[#202434]">
+                      <span className="pl-2.5 pr-1.5 text-[11px] font-bold text-[#7A8291] dark:text-[#9AA1AE]">
+                        Games
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSignalTicketCount((n) => Math.max(1, n - 1))}
+                        aria-label="Decrease signal ticket games"
+                        className="flex h-8 w-7 items-center justify-center text-[#5A6270] hover:text-[#12141C] dark:text-[#9AA1AE]"
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        max={Math.max(1, uniquePlayableSignals.length)}
+                        value={signalTicketCount}
+                        aria-label="Number of signal games for ticket"
+                        onChange={(e) => {
+                          const v = Math.trunc(Number(e.target.value));
+                          if (Number.isFinite(v)) {
+                            setSignalTicketCount(Math.max(1, Math.min(Math.max(1, uniquePlayableSignals.length), v)));
+                          }
+                        }}
+                        className="h-7 w-10 bg-transparent text-center font-odds text-xs font-extrabold text-[#12141C] outline-none dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSignalTicketCount((n) => Math.min(Math.max(1, uniquePlayableSignals.length), n + 1))
+                        }
+                        aria-label="Increase signal ticket games"
+                        className="flex h-8 w-7 items-center justify-center text-[#5A6270] hover:text-[#12141C] dark:text-[#9AA1AE]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSignalTicketCount(uniquePlayableSignals.length)}
+                      className="h-8 rounded-xl bg-[#EEF1FE] px-2.5 font-odds text-[11px] font-extrabold text-[#374DF5] hover:bg-[#374DF5] hover:text-white dark:bg-[#242B4D] dark:text-[#8090FF]"
+                    >
+                      All ({uniquePlayableSignals.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBuildTicketFromSignals()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#0F9D58] px-3 text-xs font-extrabold text-white hover:bg-[#0C854A]"
+                    >
+                      <Ticket className="h-3.5 w-3.5" />
+                      <span>
+                        Build Ticket ({Math.min(signalTicketCount, uniquePlayableSignals.length)}{" "}
+                        {Math.min(signalTicketCount, uniquePlayableSignals.length) === 1 ? "game" : "games"})
+                      </span>
+                    </button>
+                  </div>
                 )}
               </div>
               {signalResult.signals.map((sig) => (
