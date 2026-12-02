@@ -153,8 +153,10 @@ export function computeTeamPeriodStats(history, periodN, targetVenue, windowKey 
 
   // Data-gated extended counters (never treat null as 0!)
   let htN = 0, htGoals = 0, htO05 = 0;
+  let shN = 0, shSum = 0;
   let sotN = 0, sotSum = 0;
   let corN = 0, corSum = 0;
+  let flN = 0, flSum = 0;
   let crdN = 0, crdSum = 0;
   let pgiN = 0, pgiSum = 0;
 
@@ -209,6 +211,10 @@ export function computeTeamPeriodStats(history, periodN, targetVenue, windowKey 
       htGoals += g.htTotal;
       if (g.htTotal >= 1) htO05++;
     }
+    if (g.shotsTotal !== null && g.shotsTotal !== undefined) {
+      shN++;
+      shSum += g.shotsTotal;
+    }
     if (g.shotsOnTarget !== null && g.shotsOnTarget !== undefined) {
       sotN++;
       sotSum += g.shotsOnTarget;
@@ -216,6 +222,10 @@ export function computeTeamPeriodStats(history, periodN, targetVenue, windowKey 
     if (g.corners !== null && g.corners !== undefined) {
       corN++;
       corSum += g.corners;
+    }
+    if (g.fouls !== null && g.fouls !== undefined) {
+      flN++;
+      flSum += g.fouls;
     }
     if (g.cards !== null && g.cards !== undefined) {
       crdN++;
@@ -283,8 +293,10 @@ export function computeTeamPeriodStats(history, periodN, targetVenue, windowKey 
     // Data-gated extended metrics (NULL when underlying source lacks coverage)
     avg_ht_goals: htN >= extMin ? round2(htGoals / htN) : null,
     ht_over_05_pct: htN >= extMin ? pct(htO05, htN) : null,
+    avg_shots_total: shN >= extMin ? round2(shSum / shN) : null,
     avg_shots_on_target: sotN >= extMin ? round2(sotSum / sotN) : null,
     avg_corners: corN >= extMin ? round2(corSum / corN) : null,
+    avg_fouls: flN >= extMin ? round2(flSum / flN) : null,
     avg_cards: crdN >= extMin ? round2(crdSum / crdN) : null,
     player_goal_involvement_pct: pgiN >= extMin ? Math.round(pgiSum / pgiN) : null,
   };
@@ -355,12 +367,16 @@ export function getUnifiedFeatureVectors() {
     .prepare(`
       SELECT
         f.*,
+        fs_h.shots_total AS h_shots,
         fs_h.shots_on_target AS h_sot,
         fs_h.corners AS h_corners,
+        fs_h.fouls AS h_fouls,
         fs_h.yellow_cards AS h_yc,
         fs_h.red_cards AS h_rc,
+        fs_a.shots_total AS a_shots,
         fs_a.shots_on_target AS a_sot,
         fs_a.corners AS a_corners,
+        fs_a.fouls AS a_fouls,
         fs_a.yellow_cards AS a_yc,
         fs_a.red_cards AS a_rc
       FROM fixtures f
@@ -447,8 +463,10 @@ export function getUnifiedFeatureVectors() {
       cleanSheet: m.away_score === 0,
       won: m.home_score > m.away_score,
       unbeaten: m.home_score >= m.away_score,
+      shotsTotal: m.h_shots ?? null,
       shotsOnTarget: m.h_sot ?? null,
       corners: m.h_corners ?? null,
+      fouls: m.h_fouls ?? null,
       cards: hCards,
       topPlayerShare: hShare,
       oppTier: classifyOppTier(aPpg, hPpg, m.away_position),
@@ -468,8 +486,10 @@ export function getUnifiedFeatureVectors() {
       cleanSheet: m.home_score === 0,
       won: m.away_score > m.home_score,
       unbeaten: m.away_score >= m.home_score,
+      shotsTotal: m.a_shots ?? null,
       shotsOnTarget: m.a_sot ?? null,
       corners: m.a_corners ?? null,
+      fouls: m.a_fouls ?? null,
       cards: aCards,
       topPlayerShare: aShare,
       oppTier: classifyOppTier(hPpg, aPpg, m.home_position),

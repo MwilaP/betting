@@ -44,13 +44,13 @@ import {
   fetchUpstreamLeagues,
 } from "./upstream.js";
 import { importKaggleDirectory, DEFAULT_KAGGLE_CUTOFF } from "./dataLayer/kaggleImporter.js";
+import { downloadAndImportFootballDataUk } from "./dataLayer/footballDataUkImporter.js";
 import {
   mirrorAzazaGamesToCanonical,
   startControlledSyncScheduler,
-  syncFixturesForDate,
 } from "./dataLayer/apiFootballSync.js";
 import { getDataHealthReport, runDataQualityAudit } from "./dataLayer/dataValidator.js";
-import { invalidateFeatureStore, rebuildRollingFeaturesMaterialized } from "./dataLayer/featureStore.js";
+import { getUnifiedFeatureVectors, invalidateFeatureStore, rebuildRollingFeaturesMaterialized } from "./dataLayer/featureStore.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -493,7 +493,10 @@ app.get("/api/matches/:id", requireUser, async (req, res, next) => {
 // ---------- AI BET GENERATOR (APK-style filters: date, leagues, prediction type, games, odds range) ----------
 app.post("/api/generator", requireUser, async (req, res, next) => {
   try {
-    const ticket = await generateTicket(req.body || {});
+    const ticket = await generateTicket({
+      ...(req.body || {}),
+      userId: req.userProfile.id,
+    });
     res.json({ ticket });
   } catch (err) {
     if (err.status === 400) return res.status(400).json({ error: err.message });
@@ -657,22 +660,31 @@ app.post("/api/data/import/kaggle-dir", requireUser, async (req, res, next) => {
   }
 });
 
-app.post("/api/data/sync/api-football", requireUser, async (req, res, next) => {
+app.post("/api/data/sync/football-data-uk", requireUser, async (req, res, next) => {
   try {
-    const day = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.day || ""))
-      ? String(req.body.day)
-      : dateOffset(0);
-    const result = await syncFixturesForDate(day, {
-      fetchStats: req.body?.fetchStats !== false,
-      maxStatsCalls: Math.max(0, Math.min(40, Number(req.body?.maxStatsCalls ?? 20))),
-      onUpdated: async () => {
+    const fdukDir = path.join(__dirname, "data", "downloads", "fduk");
+    const result = await downloadAndImportFootballDataUk({
+      cutoffDate: DEFAULT_KAGGLE_CUTOFF,
+      cacheDir: fdukDir,
+      forceDownload: Boolean(req.body?.forceDownload),
+      onCompleted: async () => {
         invalidateFeatureStore();
-        rebuildRollingFeaturesMaterialized(2000);
+        rebuildRollingFeaturesMaterialized(4000);
+        runDataQualityAudit();
       },
     });
     res.json({ result, health: getDataHealthReport() });
   } catch (err) {
-    if (err.status === 400 || err.status === 429) return res.status(err.status).json({ error: err.message });
+    next(err);
+  }
+});
+
+app.get("/api/strategies/performance", requireUser, async (req, res, next) => {
+  try {
+    const result = await loadAndSyncUserTickets(req, false);
+    res.json({ strategyBreakdown: result.performance?.strategyBreakdown || [] });
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
     next(err);
   }
 });
@@ -930,12 +942,12 @@ app.use((err, _req, res, _next) => {
 });
 
 app.listen(PORT, "127.0.0.1", () => {
-  console.log(`AlphaSport AI API running on http://127.0.0.1:${PORT} (auth: ${isSupabaseConfigured ? "supabase" : "local-sqlite"}, data: unified-hybrid)`);
+  console.log(`AlphaSport AI API running on http://127.0.0.1:${PORT} (auth: ${isSupabaseConfigured ? "supabase" : "local-sqlite"}, data: kaggle+fduk+live)`);
   startControlledSyncScheduler(async () => {
     await syncHistoricalDatabase(false);
     const todayGames = await fetchUpstreamGames(dateOffset(0)).catch(() => []);
     if (todayGames.length) mirrorAzazaGamesToCanonical(todayGames);
-    rebuildRollingFeaturesMaterialized(2000);
+    getUnifiedFeatureVectors();
     runDataQualityAudit();
   });
 });

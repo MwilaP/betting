@@ -1,5 +1,4 @@
 import { db } from "../db.js";
-import { getApiFootballStatus } from "./apiFootballSync.js";
 import { logQualityIssue } from "./entityMapper.js";
 
 /**
@@ -51,25 +50,7 @@ export function runDataQualityAudit() {
     );
   }
 
-  // 3. Stale current-season upcoming/finished sync check (> 36h without recent fixtures)
-  const latestFixDate =
-    db.prepare("SELECT MAX(match_date) AS maxDate FROM fixtures WHERE status = 'finished'").get()?.maxDate || "";
-  if (latestFixDate) {
-    const daysOld = (Date.now() - new Date(latestFixDate).getTime()) / (24 * 3600 * 1000);
-    if (daysOld > 3 && getApiFootballStatus().configured) {
-      issuesDetected.push(
-        logQualityIssue({
-          severity: "warning",
-          issueType: "stale_current_season",
-          entityType: "fixtures",
-          entityId: "latest_finished",
-          provider: "unified",
-          details: { latestFinishedDate: latestFixDate, daysBehind: Math.round(daysOld) },
-        })
-      );
-    }
-  }
-
+  // 3. Summary checks completed
   return { checkedAt: new Date().toISOString(), flaggedCount: issuesDetected.length };
 }
 
@@ -119,38 +100,37 @@ export function getDataHealthReport() {
       label: "Goals, O/U, BTTS & Result",
       availableFixtures: counts.finishedFixtures,
       coveragePct: counts.finishedFixtures > 0 ? 100 : 0,
-      sources: ["Kaggle", "API-Football", "Live Feed"],
+      sources: ["Kaggle Transfermarkt", "Football-Data.co.uk", "Live Feed"],
     },
     {
       id: "ht_goals",
       label: "1st-Half Goals",
       availableFixtures: counts.withHtScores,
       coveragePct: Math.round((counts.withHtScores / totalFin) * 100),
-      sources: ["Kaggle Events", "API-Football", "Live Feed"],
+      sources: ["Football-Data.co.uk", "Live Feed"],
     },
     {
       id: "cards",
       label: "Yellow / Red Cards",
       availableFixtures: counts.withCards,
       coveragePct: Math.round((counts.withCards / totalFin) * 100),
-      sources: ["Kaggle Appearances", "API-Football"],
+      sources: ["Football-Data.co.uk", "Kaggle Appearances"],
     },
     {
       id: "shots_corners",
-      label: "Shots on Target, Corners, Possession & Fouls",
+      label: "Shots, Shots on Target, Corners & Fouls",
       availableFixtures: counts.withMatchStats,
       coveragePct: Math.round((counts.withMatchStats / totalFin) * 100),
-      sources: ["API-Football"],
-      note: counts.withMatchStats === 0 ? "Awaiting API-Football fixture statistics sync (never defaulted to 0)." : null,
+      sources: ["Football-Data.co.uk (15 Leagues)"],
     },
     {
-      id: "players",
-      label: "Player Appearances & Goal Involvement",
-      availableFixtures: db.prepare("SELECT COUNT(DISTINCT fixture_id) AS c FROM player_appearances").get()?.c || 0,
+      id: "odds_history",
+      label: "Historical Odds & Team Valuations",
+      availableFixtures: db.prepare("SELECT COUNT(*) AS c FROM fixtures WHERE has_odds = 1").get()?.c || 0,
       coveragePct: Math.round(
-        ((db.prepare("SELECT COUNT(DISTINCT fixture_id) AS c FROM player_appearances").get()?.c || 0) / totalFin) * 100
+        ((db.prepare("SELECT COUNT(*) AS c FROM fixtures WHERE has_odds = 1").get()?.c || 0) / totalFin) * 100
       ),
-      sources: ["Kaggle (to 2026-06-12)", "API-Football"],
+      sources: ["Football-Data.co.uk", "Kaggle Valuations"],
     },
   ];
 
@@ -176,7 +156,7 @@ export function getDataHealthReport() {
     },
     providerBreakdown,
     statCoverage,
-    apiFootballStatus: getApiFootballStatus(),
+    stackMode: "zero-cost-hybrid",
     recentRuns,
     openIssues,
   };

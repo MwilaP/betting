@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import zlib from "node:zlib";
 import { db } from "../db.js";
 import {
   logQualityIssue,
@@ -41,10 +42,24 @@ export function parseCsvLine(line) {
   return out;
 }
 
-async function streamCsv(filePath, onRow) {
-  if (!fs.existsSync(filePath)) return { present: false, rows: 0 };
+function resolveCsvOrGz(dirPath, baseName) {
+  const plain = path.join(dirPath, baseName);
+  if (fs.existsSync(plain)) return plain;
+  const gz = path.join(dirPath, `${baseName}.gz`);
+  if (fs.existsSync(gz)) return gz;
+  return null;
+}
+
+async function streamCsv(filePathOrNull, onRow) {
+  if (!filePathOrNull || !fs.existsSync(filePathOrNull)) return { present: false, rows: 0 };
+  const rawStream = fs.createReadStream(filePathOrNull);
+  const inputStream = filePathOrNull.endsWith(".gz")
+    ? rawStream.pipe(zlib.createGunzip())
+    : rawStream;
+  inputStream.setEncoding("utf8");
+
   const rl = readline.createInterface({
-    input: fs.createReadStream(filePath, { encoding: "utf8" }),
+    input: inputStream,
     crlfDelay: Infinity,
   });
 
@@ -99,6 +114,7 @@ function formatKaggleDate(val) {
 export async function importKaggleDirectory({
   dirPath,
   cutoffDate = DEFAULT_KAGGLE_CUTOFF,
+  minDate = "",
   onCompleted = null,
 }) {
   const resolvedDir = path.resolve(String(dirPath || ""));
@@ -108,10 +124,10 @@ export async function importKaggleDirectory({
     throw err;
   }
 
-  const gamesCsv = path.join(resolvedDir, "games.csv");
-  if (!fs.existsSync(gamesCsv)) {
+  const gamesCsv = resolveCsvOrGz(resolvedDir, "games.csv");
+  if (!gamesCsv) {
     const err = new Error(
-      `Missing required games.csv in ${resolvedDir}. Expected files from davidcariboo/player-scores.`
+      `Missing required games.csv (or games.csv.gz) in ${resolvedDir}. Expected files from davidcariboo/player-scores.`
     );
     err.status = 400;
     throw err;
@@ -137,6 +153,7 @@ export async function importKaggleDirectory({
       gamesRead: 0,
       gamesImported: 0,
       skippedPostCutoff: 0,
+      skippedPreMinDate: 0,
       skippedIncomplete: 0,
       duplicatesSkipped: 0,
       eventsImported: 0,
@@ -150,16 +167,32 @@ export async function importKaggleDirectory({
   };
 
   try {
+    const compMemo = new Map();
+    const teamMemo = new Map();
+    const resolveCompMemo = (payload) => {
+      if (compMemo.has(payload.externalId)) return compMemo.get(payload.externalId);
+      const cid = resolveCompetition(payload);
+      compMemo.set(payload.externalId, cid);
+      return cid;
+    };
+    const resolveTeamMemo = (payload) => {
+      if (teamMemo.has(payload.externalId)) return teamMemo.get(payload.externalId);
+      const cid = resolveTeam(payload);
+      teamMemo.set(payload.externalId, cid);
+      return cid;
+    };
+
     // 1. Competitions
     const compCountryMap = new Map();
     const compNameMap = new Map();
-    const compRes = await streamCsv(path.join(resolvedDir, "competitions.csv"), (r) => {
+    db.exec("BEGIN");
+    const compRes = await streamCsv(resolveCsvOrGz(resolvedDir, "competitions.csv"), (r) => {
       const extId = r.competition_id;
       const name = r.name || extId;
       if (!extId) return;
       compCountryMap.set(extId, r.country_name || "");
       compNameMap.set(extId, name);
-      resolveCompetition({
+      resolveCompMemo({
         provider: "kaggle",
         externalId: extId,
         name,
@@ -169,19 +202,21 @@ export async function importKaggleDirectory({
       });
       report.counts.competitions++;
     });
+    db.exec("COMMIT");
     report.filesDetected["competitions.csv"] = compRes.present;
 
     // 2. Clubs -> canonical teams
     const clubCountryMap = new Map();
     const clubNameMap = new Map();
-    const clubRes = await streamCsv(path.join(resolvedDir, "clubs.csv"), (r) => {
+    db.exec("BEGIN");
+    const clubRes = await streamCsv(resolveCsvOrGz(resolvedDir, "clubs.csv"), (r) => {
       const extId = r.club_id;
       const name = r.name || r.club_code || extId;
       if (!extId || !name) return;
       const country = compCountryMap.get(r.domestic_competition_id) || "";
       clubCountryMap.set(extId, country);
       clubNameMap.set(extId, name);
-      resolveTeam({
+      resolveTeamMemo({
         provider: "kaggle",
         externalId: extId,
         name,
@@ -189,11 +224,12 @@ export async function importKaggleDirectory({
       });
       report.counts.teams++;
     });
+    db.exec("COMMIT");
     report.filesDetected["clubs.csv"] = clubRes.present;
 
     // 3. Player Valuations (pre-scan latest valuation <= cutoffDate)
     const latestValuation = new Map();
-    const valRes = await streamCsv(path.join(resolvedDir, "player_valuations.csv"), (r) => {
+    const valRes = await streamCsv(resolveCsvOrGz(resolvedDir, "player_valuations.csv"), (r) => {
       const d = formatKaggleDate(r.date);
       if (!d || d > cutoffDate) return;
       const pid = r.player_id;
@@ -207,12 +243,14 @@ export async function importKaggleDirectory({
     report.filesDetected["player_valuations.csv"] = valRes.present;
 
     // 4. Players
-    const playerRes = await streamCsv(path.join(resolvedDir, "players.csv"), (r) => {
+    let pTx = 0;
+    db.exec("BEGIN");
+    const playerRes = await streamCsv(resolveCsvOrGz(resolvedDir, "players.csv"), (r) => {
       const pid = r.player_id;
       const name = r.name || `${r.first_name || ""} ${r.last_name || ""}`.trim();
       if (!pid || !name) return;
       const teamCid = r.current_club_id
-        ? resolveTeam({
+        ? resolveTeamMemo({
             provider: "kaggle",
             externalId: r.current_club_id,
             name: r.current_club_name || clubNameMap.get(r.current_club_id) || r.current_club_id,
@@ -231,7 +269,13 @@ export async function importKaggleDirectory({
         marketValueEur: mv,
       });
       report.counts.players++;
+      pTx++;
+      if (pTx % 3000 === 0) {
+        db.exec("COMMIT");
+        db.exec("BEGIN");
+      }
     });
+    db.exec("COMMIT");
     report.filesDetected["players.csv"] = playerRes.present;
 
     // 5. Games -> canonical fixtures + mirror to historical_matches
@@ -278,6 +322,10 @@ export async function importKaggleDirectory({
         report.counts.skippedPostCutoff++;
         return;
       }
+      if (minDate && d < minDate) {
+        report.counts.skippedPreMinDate++;
+        return;
+      }
       const hs = intOrNull(r.home_club_goals);
       const as = intOrNull(r.away_club_goals);
       if (hs === null || as === null || !r.home_club_id || !r.away_club_id) {
@@ -296,7 +344,7 @@ export async function importKaggleDirectory({
       const compExtId = r.competition_id || "kaggle_comp";
       const compName = compNameMap.get(compExtId) || compExtId;
       const countryName = compCountryMap.get(compExtId) || clubCountryMap.get(r.home_club_id) || "";
-      const compCid = resolveCompetition({
+      const compCid = resolveCompMemo({
         provider: "kaggle",
         externalId: compExtId,
         name: compName,
@@ -306,13 +354,13 @@ export async function importKaggleDirectory({
 
       const homeName = r.home_club_name || clubNameMap.get(r.home_club_id) || `Club ${r.home_club_id}`;
       const awayName = r.away_club_name || clubNameMap.get(r.away_club_id) || `Club ${r.away_club_id}`;
-      const homeCid = resolveTeam({
+      const homeCid = resolveTeamMemo({
         provider: "kaggle",
         externalId: r.home_club_id,
         name: homeName,
         country: clubCountryMap.get(r.home_club_id) || countryName,
       });
-      const awayCid = resolveTeam({
+      const awayCid = resolveTeamMemo({
         provider: "kaggle",
         externalId: r.away_club_id,
         name: awayName,
@@ -382,7 +430,7 @@ export async function importKaggleDirectory({
     `);
     const htTotals = new Map(); // canonicalFixId -> { h: number, a: number }
 
-    const eventsRes = await streamCsv(path.join(resolvedDir, "game_events.csv"), (r) => {
+    const eventsRes = await streamCsv(resolveCsvOrGz(resolvedDir, "game_events.csv"), (r) => {
       const gameMeta = extGameToCanonical.get(String(r.game_id || ""));
       if (!gameMeta) return;
       ensureTx();
@@ -449,7 +497,7 @@ export async function importKaggleDirectory({
     `);
     const cardAgg = new Map(); // canonicalFixId -> { hy, hr, ay, ar }
 
-    const appRes = await streamCsv(path.join(resolvedDir, "appearances.csv"), (r) => {
+    const appRes = await streamCsv(resolveCsvOrGz(resolvedDir, "appearances.csv"), (r) => {
       const gameMeta = extGameToCanonical.get(String(r.game_id || ""));
       if (!gameMeta) return;
       ensureTx();
@@ -523,7 +571,7 @@ export async function importKaggleDirectory({
     const updStarter = db.prepare(
       "UPDATE player_appearances SET is_starter = ?, position = COALESCE(NULLIF(position, ''), ?) WHERE fixture_id = ? AND player_id = ?"
     );
-    const lineupRes = await streamCsv(path.join(resolvedDir, "game_lineups.csv"), (r) => {
+    const lineupRes = await streamCsv(resolveCsvOrGz(resolvedDir, "game_lineups.csv"), (r) => {
       const gameMeta = extGameToCanonical.get(String(r.game_id || ""));
       if (!gameMeta) return;
       ensureTx();

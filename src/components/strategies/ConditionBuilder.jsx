@@ -163,15 +163,24 @@ export default function ConditionBuilder({
                 key={idx}
                 className="flex flex-col gap-2 rounded-xl border border-[#E5E9F0] bg-white p-2.5 sm:flex-row sm:flex-wrap sm:items-center dark:border-[#2B3042] dark:bg-[#1B1E2B]"
               >
-                <span
-                  className={`inline-flex h-7 w-14 shrink-0 items-center justify-center rounded-lg font-odds text-[11px] font-extrabold ${
-                    idx === 0
-                      ? "bg-[#374DF5] text-white"
-                      : "bg-[#EDF1F6] text-[#12141C] dark:bg-[#242838] dark:text-white"
-                  }`}
-                >
-                  {idx === 0 ? "WHEN" : "AND"}
-                </span>
+                {idx === 0 ? (
+                  <span className="inline-flex h-7 w-14 shrink-0 items-center justify-center rounded-lg bg-[#374DF5] font-odds text-[11px] font-extrabold text-white">
+                    WHEN
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => updateCond(idx, { combinator: c.combinator === "OR" ? "AND" : "OR" })}
+                    title="Click to toggle AND / OR matching branch"
+                    className={`inline-flex h-7 w-14 shrink-0 items-center justify-center rounded-lg font-odds text-[11px] font-extrabold transition ${
+                      c.combinator === "OR"
+                        ? "bg-amber-400/25 text-amber-800 ring-1 ring-amber-400/50 dark:text-amber-300"
+                        : "bg-[#EDF1F6] text-[#12141C] hover:bg-[#DCE2EC] dark:bg-[#242838] dark:text-white"
+                    }`}
+                  >
+                    {c.combinator === "OR" ? "OR" : "AND"}
+                  </button>
+                )}
 
                 <select
                   value={c.target}

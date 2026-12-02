@@ -21,7 +21,12 @@ const ODDS_PRESETS = [
   { label: "Bold", min: "8", max: "30" },
 ];
 
-const DEFAULTS = { date: "today", leagues: [], type: "all", games: 3, min: "2", max: "10" };
+const SOURCE_MODES = [
+  { id: "strategies", label: "Approved Strategies" },
+  { id: "screener", label: "High-Hit Screener" },
+  { id: "ai", label: "AI Classic" },
+];
+const DEFAULTS = { sourceMode: "strategies", maxOnePerLeague: true, date: "today", leagues: [], type: "all", games: 3, min: "2", max: "10" };
 
 export default function AutoGenSheet({ open, onClose, leagues, onGenerate }) {
   const [f, setF] = useState(DEFAULTS);
@@ -60,6 +65,8 @@ export default function AutoGenSheet({ open, onClose, leagues, onGenerate }) {
     setBusy(true);
     try {
       await onGenerate({
+        sourceMode: f.sourceMode,
+        maxOnePerLeague: f.maxOnePerLeague,
         dates: DATE_OPTIONS.find((d) => d.id === f.date).dates(),
         leagues: f.leagues,
         predictionType: f.type,
@@ -83,8 +90,28 @@ export default function AutoGenSheet({ open, onClose, leagues, onGenerate }) {
     }`;
 
   return (
-    <BottomSheet open={open} onClose={onClose} title="Auto-generate AI Ticket">
+    <BottomSheet open={open} onClose={onClose} title="Auto-generate Ticket">
       <form onSubmit={submit} className="space-y-4">
+        <div>
+          <span className={label}>Generation source</span>
+          <div className="flex flex-wrap gap-1.5">
+            {SOURCE_MODES.map((m) => (
+              <button key={m.id} type="button" onClick={() => set({ sourceMode: m.id })} className={chip(f.sourceMode === m.id)}>
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <label className="mt-2 inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#5A6270] dark:text-[#9AA1AE]">
+            <input
+              type="checkbox"
+              checked={f.maxOnePerLeague}
+              onChange={(e) => set({ maxOnePerLeague: e.target.checked })}
+              className="h-3.5 w-3.5 rounded accent-[#374DF5]"
+            />
+            <span>Max 1 leg per competition (reduce correlated risk)</span>
+          </label>
+        </div>
+
         <div>
           <span className={label}>Date</span>
           <div className="flex flex-wrap gap-1.5">

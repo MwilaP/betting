@@ -21,6 +21,7 @@ function computeClientPerformance(tickets) {
   let settledStaked = 0, settledReturn = 0, pendingStake = 0;
   let winningOddsSum = 0, allOddsSum = 0;
   const marketMap = new Map();
+  const strategyMap = new Map();
 
   for (const t of tickets) {
     const stake = Number(t.stake) || 0;
@@ -45,6 +46,30 @@ function computeClientPerformance(tickets) {
     }
 
     for (const leg of t.legs || []) {
+      const stratKey = leg.strategyId || leg.strategyName;
+      if (stratKey) {
+        const sCur = strategyMap.get(stratKey) || {
+          strategyId: leg.strategyId || "",
+          strategyName: leg.strategyName || stratKey,
+          won: 0,
+          lost: 0,
+          pending: 0,
+          total: 0,
+          unitProfit: 0,
+        };
+        sCur.total++;
+        if (leg.outcome === "won") {
+          sCur.won++;
+          sCur.unitProfit += (Number(leg.odds) || 1) - 1;
+        } else if (leg.outcome === "lost") {
+          sCur.lost++;
+          sCur.unitProfit -= 1;
+        } else if (leg.outcome === "pending") {
+          sCur.pending++;
+        }
+        strategyMap.set(stratKey, sCur);
+      }
+
       if (leg.outcome !== "won" && leg.outcome !== "lost") continue;
       const key = leg.market || "1X2";
       const cur = marketMap.get(key) || { market: key, won: 0, lost: 0, total: 0 };
@@ -69,6 +94,22 @@ function computeClientPerformance(tickets) {
     .map((m) => ({ ...m, hitRate: Math.round((m.won / m.total) * 100) }))
     .sort((a, b) => b.hitRate - a.hitRate || b.won - a.won);
 
+  const strategyBreakdown = [...strategyMap.values()]
+    .map((s) => {
+      const settled = s.won + s.lost;
+      return {
+        strategyId: s.strategyId,
+        strategyName: s.strategyName,
+        won: s.won,
+        lost: s.lost,
+        pending: s.pending,
+        total: s.total,
+        hitRate: settled > 0 ? Math.round((s.won / settled) * 100) : null,
+        unitRoi: settled > 0 ? Number(((s.unitProfit / settled) * 100).toFixed(1)) : null,
+      };
+    })
+    .sort((a, b) => (b.hitRate ?? -1) - (a.hitRate ?? -1) || b.total - a.total);
+
   return {
     totalTickets: tickets.length,
     wonCount,
@@ -85,6 +126,7 @@ function computeClientPerformance(tickets) {
     hasWonTickets: wonCount > 0,
     bestMarket: marketBreakdown[0] || null,
     marketBreakdown,
+    strategyBreakdown,
   };
 }
 
@@ -277,6 +319,29 @@ export default function TicketsPage() {
             </div>
           </div>
 
+          {perf.strategyBreakdown?.length > 0 && (
+            <div className="border-t border-[#ECEFF4] bg-[#F7F9FC] px-4 py-3 dark:border-[#262B3D] dark:bg-[#161925]">
+              <div className="mb-2 text-[11px] font-extrabold uppercase tracking-wide text-[#7A8291] dark:text-[#9AA1AE]">
+                Strategy Live Forward Performance
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {perf.strategyBreakdown.map((sb) => (
+                  <div
+                    key={sb.strategyName}
+                    className="rounded-xl border border-[#DCE2EC] bg-white px-3 py-1.5 text-xs dark:border-[#2B3042] dark:bg-[#1B1E2B]"
+                  >
+                    <span className="font-extrabold text-[#12141C] dark:text-white">{sb.strategyName}</span>
+                    <span className="ml-2 font-odds text-[11px] font-bold text-[#374DF5]">
+                      {sb.won}W-{sb.lost}L ({sb.pending} open)
+                      {sb.hitRate !== null ? ` · ${sb.hitRate}%` : ""}
+                      {sb.unitRoi !== null ? ` · ${sb.unitRoi >= 0 ? "+" : ""}${sb.unitRoi}% ROI` : ""}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {showMarkets && perf.marketBreakdown.length > 0 && (
             <div className="space-y-2 border-t border-[#ECEFF4] bg-[#F7F9FC] px-4 py-3 dark:border-[#262B3D] dark:bg-[#161925]">
               {perf.marketBreakdown.map((m) => (
@@ -448,6 +513,11 @@ export default function TicketsPage() {
                               <span className="font-bold text-[#374DF5] dark:text-[#6C7EFF]">
                                 {leg.market}: {leg.pick}
                               </span>
+                              {leg.strategyName && (
+                                <span className="ml-1.5 rounded bg-[#EEF1FE] px-1.5 py-0.2 font-odds text-[10px] font-bold text-[#374DF5] dark:bg-[#242B4D] dark:text-[#8090FF]">
+                                  {leg.strategyName}
+                                </span>
+                              )}
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">

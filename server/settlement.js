@@ -130,6 +130,7 @@ export function computePerformanceSummary(tickets) {
   let allOddsSum = 0;
 
   const marketMap = new Map();
+  const strategyMap = new Map();
 
   for (const t of tickets) {
     const stake = Number(t.stake) || 0;
@@ -154,6 +155,32 @@ export function computePerformanceSummary(tickets) {
     }
 
     for (const leg of t.legs || []) {
+      const stratKey = leg.strategyId || leg.strategyName;
+      if (stratKey) {
+        const sCur = strategyMap.get(stratKey) || {
+          strategyId: leg.strategyId || "",
+          strategyName: leg.strategyName || stratKey,
+          won: 0,
+          lost: 0,
+          pending: 0,
+          total: 0,
+          unitProfit: 0,
+          oddsSum: 0,
+        };
+        sCur.total++;
+        sCur.oddsSum += Number(leg.odds) || 1;
+        if (leg.outcome === "won") {
+          sCur.won++;
+          sCur.unitProfit += (Number(leg.odds) || 1) - 1;
+        } else if (leg.outcome === "lost") {
+          sCur.lost++;
+          sCur.unitProfit -= 1;
+        } else if (leg.outcome === "pending") {
+          sCur.pending++;
+        }
+        strategyMap.set(stratKey, sCur);
+      }
+
       if (leg.outcome !== "won" && leg.outcome !== "lost") continue;
       const key = leg.market || "1X2";
       const cur = marketMap.get(key) || { market: key, won: 0, lost: 0, total: 0 };
@@ -178,6 +205,23 @@ export function computePerformanceSummary(tickets) {
     .map((m) => ({ ...m, hitRate: Math.round((m.won / m.total) * 100) }))
     .sort((a, b) => b.hitRate - a.hitRate || b.won - a.won);
 
+  const strategyBreakdown = [...strategyMap.values()]
+    .map((s) => {
+      const settled = s.won + s.lost;
+      return {
+        strategyId: s.strategyId,
+        strategyName: s.strategyName,
+        won: s.won,
+        lost: s.lost,
+        pending: s.pending,
+        total: s.total,
+        hitRate: settled > 0 ? Math.round((s.won / settled) * 100) : null,
+        avgOdds: s.total > 0 ? Number((s.oddsSum / s.total).toFixed(2)) : null,
+        unitRoi: settled > 0 ? Number(((s.unitProfit / settled) * 100).toFixed(1)) : null,
+      };
+    })
+    .sort((a, b) => (b.hitRate ?? -1) - (a.hitRate ?? -1) || b.total - a.total);
+
   return {
     totalTickets,
     wonCount,
@@ -194,6 +238,7 @@ export function computePerformanceSummary(tickets) {
     hasWonTickets: wonCount > 0,
     bestMarket: marketBreakdown[0] || null,
     marketBreakdown,
+    strategyBreakdown,
   };
 }
 

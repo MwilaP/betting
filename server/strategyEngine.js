@@ -287,12 +287,14 @@ export const STAT_CATALOG = {
     { id: "loss_streak", group: "Consistency & Streaks", label: "Current Losing Streak", kind: "int", unit: "g", defaultVal: 2, step: 1, min: 0, max: 15 },
     { id: "unbeaten_streak", group: "Consistency & Streaks", label: "Current Unbeaten Streak", kind: "int", unit: "g", defaultVal: 3, step: 1, min: 0, max: 20 },
 
-    // Data-Gated Extended Metrics (Kaggle / API-Football)
+    // Data-Gated Extended Metrics (Kaggle + Football-Data.co.uk)
     { id: "avg_ht_goals", group: "Extended (Data-Gated)", label: "1st-Half Match Goals Avg", kind: "decimal", unit: "", defaultVal: 1.2, step: 0.1, min: 0, max: 4 },
     { id: "ht_over_05_pct", group: "Extended (Data-Gated)", label: "1st-Half Over 0.5 %", kind: "pct", unit: "%", defaultVal: 70, step: 5, min: 0, max: 100 },
-    { id: "avg_cards", group: "Extended (Data-Gated)", label: "Team Cards Avg (Kaggle + API)", kind: "decimal", unit: "", defaultVal: 2.0, step: 0.2, min: 0, max: 8 },
-    { id: "avg_shots_on_target", group: "Extended (Data-Gated)", label: "Shots on Target Avg (API-Football)", kind: "decimal", unit: "", defaultVal: 4.5, step: 0.3, min: 0, max: 15 },
-    { id: "avg_corners", group: "Extended (Data-Gated)", label: "Corners Avg (API-Football)", kind: "decimal", unit: "", defaultVal: 5.0, step: 0.5, min: 0, max: 15 },
+    { id: "avg_shots_total", group: "Extended (Data-Gated)", label: "Total Shots Avg (Football-Data)", kind: "decimal", unit: "", defaultVal: 13.0, step: 0.5, min: 0, max: 35 },
+    { id: "avg_shots_on_target", group: "Extended (Data-Gated)", label: "Shots on Target Avg (Football-Data)", kind: "decimal", unit: "", defaultVal: 4.5, step: 0.3, min: 0, max: 15 },
+    { id: "avg_corners", group: "Extended (Data-Gated)", label: "Corners Avg (Football-Data)", kind: "decimal", unit: "", defaultVal: 5.0, step: 0.5, min: 0, max: 15 },
+    { id: "avg_fouls", group: "Extended (Data-Gated)", label: "Fouls Avg (Football-Data)", kind: "decimal", unit: "", defaultVal: 11.5, step: 0.5, min: 0, max: 30 },
+    { id: "avg_cards", group: "Extended (Data-Gated)", label: "Team Cards Avg (Football-Data + Kaggle)", kind: "decimal", unit: "", defaultVal: 2.0, step: 0.2, min: 0, max: 8 },
     { id: "player_goal_involvement_pct", group: "Extended (Data-Gated)", label: "Top Player Goal Share % (Kaggle)", kind: "pct", unit: "%", defaultVal: 40, step: 5, min: 0, max: 100 },
   ],
   combined: [
@@ -773,13 +775,34 @@ function sanitizeConditions(conditions = []) {
   if (!Array.isArray(conditions)) return [];
   return conditions
     .filter((c) => c && c.stat)
-    .map((c) => ({
+    .map((c, idx) => ({
+      combinator: idx === 0 ? "AND" : c.combinator === "OR" ? "OR" : "AND",
       target: ["home", "away", "combined"].includes(c.target) ? c.target : "home",
       stat: String(c.stat),
       period: PERIODS.some((p) => p.id === c.period) ? c.period : "l10",
       op: [">=", ">", "<=", "<"].includes(c.op) ? c.op : ">=",
       value: Number(c.value) || 0,
     }));
+}
+
+/**
+ * Split flat conditions into OR-separated AND-groups:
+ * [A, AND B, OR C, AND D] -> [[A, B], [C, D]] meaning (A && B) || (C && D).
+ */
+export function splitIntoOrGroups(conditions = []) {
+  const groups = [];
+  let current = [];
+  for (let i = 0; i < conditions.length; i++) {
+    const c = conditions[i];
+    if (i > 0 && c.combinator === "OR" && current.length > 0) {
+      groups.push(current);
+      current = [c];
+    } else {
+      current.push(c);
+    }
+  }
+  if (current.length > 0) groups.push(current);
+  return groups;
 }
 
 function runSubsetMetrics(subset, objectiveObj) {
@@ -827,11 +850,26 @@ function runSubsetMetrics(subset, objectiveObj) {
 }
 
 function matchesConditions(features, conditions) {
-  for (const c of conditions) {
-    const v = readFeatureValue(features, c);
-    if (!compareOp(v, c.op, c.value)) return false;
-  }
-  return true;
+  const groups = splitIntoOrGroups(conditions);
+  if (!groups.length) return true;
+  return groups.some((grp) =>
+    grp.every((c) => {
+      const v = readFeatureValue(features, c);
+      return compareOp(v, c.op, c.value);
+    })
+  );
+}
+
+function getMatchedOrBranch(features, conditions) {
+  const groups = splitIntoOrGroups(conditions);
+  return (
+    groups.find((grp) =>
+      grp.every((c) => {
+        const v = readFeatureValue(features, c);
+        return compareOp(v, c.op, c.value);
+      })
+    ) || conditions
+  );
 }
 
 // ---------- COMPONENT 5A: FIRST-CLASS ROBUSTNESS TESTING ----------
@@ -1117,8 +1155,11 @@ export async function evaluateStrategy({ objective = "over_25", conditions = [] 
   const matched = cleanConds.length
     ? vectors.filter((v) => matchesConditions(v.features, cleanConds))
     : vectors;
+  const orGroups = splitIntoOrGroups(cleanConds);
   const eligibleVectors = cleanConds.length
-    ? vectors.filter((v) => cleanConds.every((c) => readFeatureValue(v.features, c) !== null)).length
+    ? vectors.filter((v) =>
+        orGroups.some((grp) => grp.every((c) => readFeatureValue(v.features, c) !== null))
+      ).length
     : vectors.length;
   const backtest = runSubsetMetrics(matched, objectiveObj);
   const lift = round2(backtest.hitRate - baselineRate);
@@ -1594,7 +1635,8 @@ export async function generateLiveSignals({ userId, day, strategyId, objective, 
     for (const item of hydratedMatches) {
       if (!matchesConditions(item.features, conds)) continue;
 
-      const supportingFactors = conds.map((c) => {
+      const matchedBranch = getMatchedOrBranch(item.features, conds);
+      const supportingFactors = matchedBranch.map((c) => {
         const meta = statMetaFor(c.target, c.stat);
         const actual = readFeatureValue(item.features, c);
         const tLabel = c.target === "home" ? "Home" : c.target === "away" ? "Away" : "Combined";

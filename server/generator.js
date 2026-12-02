@@ -1,4 +1,6 @@
 import { dateOffset, fetchUpstreamGames } from "./upstream.js";
+import { runStatScreener } from "./betBuilder.js";
+import { generateLiveSignals } from "./strategyEngine.js";
 
 const SUPPORTED = ["1X2", "Double Chance", "Over/Under", "BTTS"];
 export const PREDICTION_TYPES = ["all", ...SUPPORTED];
@@ -67,11 +69,15 @@ function weightedSample(items, n) {
   return picked;
 }
 
-function searchCombos(entries, n, minTotal, maxTotal, tries) {
+function searchCombos(entries, n, minTotal, maxTotal, tries, maxOnePerLeague = false) {
   let best = null;
   for (let t = 0; t < tries; t++) {
     const sample = weightedSample(entries, n);
     if (sample.length < n) return null;
+    if (maxOnePerLeague) {
+      const seenLeagues = new Set(sample.map((s) => String(s.m.leagueId || s.m.leagueName || s.m.id)));
+      if (seenLeagues.size < sample.length) continue;
+    }
     const chosen = sample.map((e) => {
       if (e.cands.length === 1) return { m: e.m, c: e.cands[0] };
       const w = e.cands.map((c) => c.confidence);
@@ -92,7 +98,16 @@ function searchCombos(entries, n, minTotal, maxTotal, tries) {
   return best;
 }
 
+function finalizeLegs(legs) {
+  const sorted = [...legs].sort((a, b) => `${a.matchDate} ${a.kickoffTime}`.localeCompare(`${b.matchDate} ${b.kickoffTime}`));
+  const totalOdds = Number(sorted.reduce((acc, l) => acc * Number(l.odds || 1), 1).toFixed(2));
+  const winProbability = Math.max(1, Math.min(99, Math.round(sorted.reduce((acc, l) => acc * ((Number(l.confidence) || 60) / 100), 1) * 100)));
+  return { legs: sorted, totalOdds, winProbability };
+}
+
 export async function generateTicket(params = {}) {
+  const sourceMode = ["strategies", "screener", "ai"].includes(params.sourceMode) ? params.sourceMode : "ai";
+  const maxOnePerLeague = Boolean(params.maxOnePerLeague);
   const type = PREDICTION_TYPES.includes(params.predictionType) ? params.predictionType : "all";
   const n = Math.max(1, Math.min(10, Math.round(Number(params.numberOfGames) || 3)));
   const minTotal = Math.max(1, Number(params.minOdds) || 1);
@@ -108,6 +123,177 @@ export async function generateTicket(params = {}) {
     throw err;
   }
 
+  // Mode 1: Approved Strategies Auto-Ticket
+  if (sourceMode === "strategies") {
+    const allSignals = (
+      await Promise.all(dates.map((d) => generateLiveSignals({ userId: params.userId, day: d }).catch(() => ({ signals: [] }))))
+    ).flatMap((r) => r.signals || []);
+
+    const byMatch = new Map();
+    for (const s of allSignals) {
+      if (!s.marketContext?.odd || s.marketContext.odd < MIN_LEG_ODDS) continue;
+      if (leagues.length && !leagues.includes(String(s.leagueId))) continue;
+      if (type !== "all" && s.marketContext.market !== type) continue;
+      const edge = (s.validation?.historicalHitRate || 50) - (s.marketContext.impliedProb || 50);
+      const score = (s.confidenceScore || 50) + edge * 0.5;
+      const prev = byMatch.get(String(s.matchId));
+      if (!prev || score > prev.score) {
+        byMatch.set(String(s.matchId), { sig: s, score });
+      }
+    }
+
+    const entries = [...byMatch.values()].map(({ sig, score }) => ({
+      m: {
+        id: sig.matchId,
+        leagueId: sig.leagueId || sig.leagueName,
+        leagueName: sig.leagueName,
+        countryName: sig.countryName || "",
+        homeTeam: sig.homeTeam,
+        awayTeam: sig.awayTeam,
+        teamHomeBadge: sig.homeBadge,
+        teamAwayBadge: sig.awayBadge,
+        matchDate: sig.matchDate,
+        kickoffTime: sig.kickoffTime,
+      },
+      cands: [
+        {
+          market: sig.marketContext.market,
+          pick: sig.marketContext.pick,
+          odds: sig.marketContext.odd,
+          confidence: sig.confidenceScore,
+          hitRate: sig.validation?.historicalHitRate,
+          sampleSize: sig.validation?.historicalSample,
+          robustnessStatus: sig.validation?.robustnessStatus,
+          sourceType: "strategy",
+          strategyId: sig.strategyId,
+          strategyName: sig.strategyName,
+        },
+      ],
+      weight: Math.max(10, score),
+    }));
+
+    const best = entries.length >= n ? searchCombos(entries, n, minTotal, maxTotal, 1800, maxOnePerLeague) : null;
+    if (!best) {
+      const err = new Error(
+        entries.length === 0
+          ? "No approved Strategy Signals with live odds matched your filters. Approve a strategy first or switch source mode."
+          : `Only ${entries.length} qualifying Strategy Signal(s) fit your filters — reduce game count or widen odds range.`
+      );
+      err.status = 400;
+      throw err;
+    }
+
+    return finalizeLegs(
+      best.chosen.map(({ m, c }) => ({
+        matchId: m.id,
+        leagueId: m.leagueId,
+        leagueName: m.leagueName,
+        countryName: m.countryName,
+        homeTeam: m.homeTeam,
+        awayTeam: m.awayTeam,
+        homeBadge: m.teamHomeBadge,
+        awayBadge: m.teamAwayBadge,
+        matchDate: m.matchDate,
+        kickoffTime: m.kickoffTime,
+        market: c.market,
+        pick: c.pick,
+        odds: c.odds,
+        confidence: c.confidence,
+        hitRate: c.hitRate,
+        sampleSize: c.sampleSize,
+        robustnessStatus: c.robustnessStatus,
+        sourceType: "strategy",
+        strategyId: c.strategyId,
+        strategyName: c.strategyName,
+        outcome: "pending",
+      }))
+    );
+  }
+
+  // Mode 2: High-Hit Stat Screener Auto-Ticket
+  if (sourceMode === "screener") {
+    const category = type === "BTTS" ? "btts_yes" : type === "1X2" ? "win" : "match_goals_over";
+    const grain = type === "1X2" ? "team" : "fixture";
+    const screenerRes = await Promise.all(
+      dates.map((d) =>
+        runStatScreener({
+          day: d,
+          grain,
+          category,
+          threshold: category === "match_goals_over" ? "2.5" : "1",
+          window: 5,
+          minHitRate: 60,
+          onlyWithOdds: "1",
+          sortBy: "hitRate",
+          leagues: leagues.join(","),
+        }).catch(() => ({ rows: [] }))
+      )
+    );
+    const byMatch = new Map();
+    for (const r of screenerRes.flatMap((x) => x.rows || [])) {
+      if (!r.odd || r.odd < MIN_LEG_ODDS || r.sampleSize < 4) continue;
+      const sc = r.hitRate + (r.valueEdge || 0) * 0.4;
+      const prev = byMatch.get(String(r.matchId));
+      if (!prev || sc > prev.score) byMatch.set(String(r.matchId), { row: r, score: sc });
+    }
+    const entries = [...byMatch.values()].map(({ row, score }) => ({
+      m: {
+        id: row.matchId,
+        leagueId: row.leagueId,
+        leagueName: row.leagueName,
+        countryName: row.countryName,
+        homeTeam: row.homeTeam,
+        awayTeam: row.awayTeam,
+        teamHomeBadge: row.homeBadge,
+        teamAwayBadge: row.awayBadge,
+        matchDate: row.matchDate,
+        kickoffTime: row.kickoffTime,
+      },
+      cands: [
+        {
+          market: row.market,
+          pick: row.pick,
+          odds: row.odd,
+          confidence: row.aiConfidence || row.hitRate,
+          hitRate: row.hitRate,
+          sampleSize: row.sampleSize,
+        },
+      ],
+      weight: Math.max(10, score),
+    }));
+
+    const best = entries.length >= n ? searchCombos(entries, n, minTotal, maxTotal, 1800, maxOnePerLeague) : null;
+    if (!best) {
+      const err = new Error(NO_GAMES_MESSAGE);
+      err.status = 400;
+      throw err;
+    }
+
+    return finalizeLegs(
+      best.chosen.map(({ m, c }) => ({
+        matchId: m.id,
+        leagueId: m.leagueId,
+        leagueName: m.leagueName,
+        countryName: m.countryName,
+        homeTeam: m.homeTeam,
+        awayTeam: m.awayTeam,
+        homeBadge: m.teamHomeBadge,
+        awayBadge: m.teamAwayBadge,
+        matchDate: m.matchDate,
+        kickoffTime: m.kickoffTime,
+        market: c.market,
+        pick: c.pick,
+        odds: c.odds,
+        confidence: c.confidence,
+        hitRate: c.hitRate,
+        sampleSize: c.sampleSize,
+        sourceType: "screener",
+        outcome: "pending",
+      }))
+    );
+  }
+
+  // Mode 3: AI Classic
   const days = await Promise.all(dates.map((d) => fetchUpstreamGames(d)));
   let pool = days.flat().filter((m) => m.state === "upcoming");
   if (leagues.length) pool = pool.filter((m) => leagues.includes(m.leagueId));
@@ -123,8 +309,8 @@ export async function generateTicket(params = {}) {
     wide.push({ m, cands: all, weight: Math.max(...all.map((c) => c.confidence)) });
   }
 
-  let best = strict.length >= n ? searchCombos(strict, n, minTotal, maxTotal, 1200) : null;
-  if (!best && wide.length >= n) best = searchCombos(wide, n, minTotal, maxTotal, 2500);
+  let best = strict.length >= n ? searchCombos(strict, n, minTotal, maxTotal, 1200, maxOnePerLeague) : null;
+  if (!best && wide.length >= n) best = searchCombos(wide, n, minTotal, maxTotal, 2500, maxOnePerLeague);
 
   if (!best) {
     const err = new Error(NO_GAMES_MESSAGE);
@@ -132,8 +318,8 @@ export async function generateTicket(params = {}) {
     throw err;
   }
 
-  const legs = best.chosen
-    .map(({ m, c }) => ({
+  return finalizeLegs(
+    best.chosen.map(({ m, c }) => ({
       matchId: m.id,
       leagueId: m.leagueId,
       leagueName: m.leagueName,
@@ -148,11 +334,8 @@ export async function generateTicket(params = {}) {
       pick: c.pick,
       odds: c.odds,
       confidence: c.confidence,
+      sourceType: "ai",
       outcome: "pending",
     }))
-    .sort((a, b) => `${a.matchDate} ${a.kickoffTime}`.localeCompare(`${b.matchDate} ${b.kickoffTime}`));
-
-  const totalOdds = Number(legs.reduce((acc, l) => acc * l.odds, 1).toFixed(2));
-  const winProbability = Math.max(1, Math.min(99, Math.round(legs.reduce((acc, l) => acc * (l.confidence / 100), 1) * 100)));
-  return { legs, totalOdds, winProbability };
+  );
 }

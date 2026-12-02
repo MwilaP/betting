@@ -6,42 +6,65 @@ import { db } from "../db.js";
  * Higher-index providers cannot silently overwrite higher-priority truth.
  */
 export const AUTHORITATIVE_PRIORITY = {
-  match_results: ["api_football", "azazasport", "kaggle"],
-  match_stats: ["api_football", "kaggle"],
-  upcoming_fixtures: ["api_football", "azazasport"],
-  historical_players: ["kaggle", "api_football"],
-  odds: ["azazasport", "api_football"],
+  match_results: ["azazasport", "football_data_uk", "kaggle"],
+  match_stats: ["football_data_uk", "kaggle"],
+  upcoming_fixtures: ["azazasport"],
+  historical_players: ["kaggle"],
+  odds: ["azazasport", "football_data_uk"],
 };
 
 const CLUB_ALIASES = new Map([
   ["man utd", "manchester united"],
   ["man united", "manchester united"],
   ["man city", "manchester city"],
+  ["nott m forest", "nottingham forest"],
+  ["nottm forest", "nottingham forest"],
+  ["nott'm forest", "nottingham forest"],
+  ["sheffield utd", "sheffield united"],
+  ["west brom", "west bromwich albion"],
   ["psg", "paris saint germain"],
   ["paris sg", "paris saint germain"],
+  ["st etienne", "saint etienne"],
   ["wolves", "wolverhampton wanderers"],
   ["wolverhampton", "wolverhampton wanderers"],
   ["spurs", "tottenham hotspur"],
   ["tottenham", "tottenham hotspur"],
   ["inter milan", "internazionale"],
   ["inter", "internazionale"],
+  ["verona", "hellas verona"],
   ["ac milan", "milan"],
   ["bayern munich", "bayern munchen"],
+  ["m gladbach", "borussia monchengladbach"],
+  ["m'gladbach", "borussia monchengladbach"],
+  ["ein frankfurt", "eintracht frankfurt"],
+  ["fc koln", "koln"],
+  ["leverkusen", "bayer leverkusen"],
+  ["dortmund", "borussia dortmund"],
+  ["mainz", "mainz 05"],
+  ["hertha", "hertha bsc"],
   ["ath bilbao", "athletic club"],
   ["athletic bilbao", "athletic club"],
+  ["ath madrid", "atletico de madrid"],
   ["atletico madrid", "atletico de madrid"],
+  ["espanol", "espanyol"],
+  ["sociedad", "real sociedad"],
   ["real sociedad", "real sociedad"],
+  ["vallecano", "rayo vallecano"],
   ["betis", "real betis"],
   ["newcastle", "newcastle united"],
   ["west ham", "west ham united"],
   ["leeds", "leeds united"],
-  ["nottm forest", "nottingham forest"],
   ["brighton", "brighton hove albion"],
   ["qpr", "queens park rangers"],
   ["rb leipzig", "rasenballsport leipzig"],
   ["sporting cp", "sporting clube portugal"],
+  ["sp lisbon", "sporting clube portugal"],
+  ["sp braga", "braga"],
   ["fc porto", "porto"],
   ["sl benfica", "benfica"],
+  ["psv eindhoven", "psv"],
+  ["az alkmaar", "az"],
+  ["feyenoord", "feyenoord"],
 ]);
 
 const STRIP_TOKENS = new Set([
@@ -109,6 +132,100 @@ export function providerPriority(category, provider) {
   return idx === -1 ? 99 : idx;
 }
 
+const stmts = {
+  getMapped: db.prepare("SELECT canonical_id FROM provider_mappings WHERE provider = ? AND entity_type = ? AND external_id = ?"),
+  upsertMap: db.prepare(`
+    INSERT INTO provider_mappings (
+      provider, entity_type, external_id, canonical_id, external_name, confidence, match_method, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(provider, entity_type, external_id) DO UPDATE SET
+      canonical_id = excluded.canonical_id,
+      external_name = excluded.external_name,
+      confidence = excluded.confidence,
+      match_method = excluded.match_method,
+      updated_at = excluded.updated_at
+  `),
+  insertIssue: db.prepare(`
+    INSERT INTO data_quality_issues (
+      id, severity, issue_type, entity_type, entity_id, provider, details_json, detected_at, resolved
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+    ON CONFLICT(id) DO UPDATE SET
+      severity = excluded.severity,
+      details_json = excluded.details_json,
+      detected_at = excluded.detected_at,
+      resolved = 0
+  `),
+  updCompCov: db.prepare("UPDATE competitions SET coverage_json = ?, updated_at = ? WHERE id = ?"),
+  findCompNorm: db.prepare("SELECT id, canonical_name, normalized_name, country FROM competitions WHERE normalized_name = ?"),
+  insertComp: db.prepare(`
+    INSERT INTO competitions (
+      id, canonical_name, normalized_name, country, competition_type, tier, active, coverage_json, primary_source, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      canonical_name = excluded.canonical_name,
+      coverage_json = CASE WHEN excluded.coverage_json != '{}' THEN excluded.coverage_json ELSE competitions.coverage_json END,
+      updated_at = excluded.updated_at
+  `),
+  updTeamLogo: db.prepare("UPDATE teams SET logo_url = COALESCE(NULLIF(logo_url, ''), ?), updated_at = ? WHERE id = ?"),
+  findTeamNorm: db.prepare("SELECT id, canonical_name, country FROM teams WHERE normalized_name = ?"),
+  findTeamLike: db.prepare("SELECT id, canonical_name, normalized_name, country FROM teams WHERE normalized_name LIKE ? LIMIT 15"),
+  insertTeam: db.prepare(`
+    INSERT INTO teams (id, canonical_name, normalized_name, country, logo_url, primary_source, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      canonical_name = excluded.canonical_name,
+      logo_url = COALESCE(NULLIF(teams.logo_url, ''), excluded.logo_url),
+      updated_at = excluded.updated_at
+  `),
+  updPlayerVal: db.prepare("UPDATE players SET market_value_eur = ?, updated_at = ? WHERE id = ?"),
+  insertPlayer: db.prepare(`
+    INSERT INTO players (
+      id, canonical_name, normalized_name, position, country, current_team_id, market_value_eur, primary_source, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      canonical_name = excluded.canonical_name,
+      position = COALESCE(NULLIF(excluded.position, ''), players.position),
+      current_team_id = COALESCE(NULLIF(excluded.current_team_id, ''), players.current_team_id),
+      market_value_eur = COALESCE(excluded.market_value_eur, players.market_value_eur),
+      updated_at = excluded.updated_at
+  `),
+  findFixByTeams: db.prepare("SELECT id FROM fixtures WHERE match_date = ? AND home_team_id = ? AND away_team_id = ? LIMIT 1"),
+  getFixById: db.prepare("SELECT * FROM fixtures WHERE id = ?"),
+  insertFix: db.prepare(`
+    INSERT INTO fixtures (
+      id, match_date, kickoff_time, season, competition_id, competition_name, country_name,
+      home_team_id, away_team_id, home_team_name, away_team_name,
+      home_score, away_score, ht_home_score, ht_away_score, home_position, away_position,
+      status, raw_status, has_match_stats, has_events, has_lineups, has_odds,
+      authoritative_source, quality_score, odds_json, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `),
+  updateFix: db.prepare(`
+    UPDATE fixtures SET
+      kickoff_time = COALESCE(NULLIF(?, ''), kickoff_time),
+      season = COALESCE(NULLIF(?, ''), season),
+      competition_id = COALESCE(NULLIF(?, ''), competition_id),
+      competition_name = COALESCE(NULLIF(?, ''), competition_name),
+      country_name = COALESCE(NULLIF(?, ''), country_name),
+      home_score = ?,
+      away_score = ?,
+      ht_home_score = COALESCE(?, ht_home_score),
+      ht_away_score = COALESCE(?, ht_away_score),
+      home_position = COALESCE(?, home_position),
+      away_position = COALESCE(?, away_position),
+      status = ?,
+      raw_status = COALESCE(NULLIF(?, ''), raw_status),
+      has_match_stats = MAX(has_match_stats, ?),
+      has_events = MAX(has_events, ?),
+      has_lineups = MAX(has_lineups, ?),
+      has_odds = MAX(has_odds, ?),
+      authoritative_source = ?,
+      odds_json = CASE WHEN ? = 1 THEN ? ELSE odds_json END,
+      updated_at = ?
+    WHERE id = ?
+  `),
+};
+
 export function logQualityIssue({
   severity = "warning",
   issueType,
@@ -120,41 +237,20 @@ export function logQualityIssue({
   const rawKey = `${issueType}|${entityType}|${entityId}|${provider}`;
   const id = crypto.createHash("sha1").update(rawKey).digest("hex").slice(0, 24);
   const now = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO data_quality_issues (
-      id, severity, issue_type, entity_type, entity_id, provider, details_json, detected_at, resolved
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
-    ON CONFLICT(id) DO UPDATE SET
-      severity = excluded.severity,
-      details_json = excluded.details_json,
-      detected_at = excluded.detected_at,
-      resolved = 0
-  `).run(id, severity, issueType, entityType, String(entityId), provider, JSON.stringify(details), now);
+  stmts.insertIssue.run(id, severity, issueType, entityType, String(entityId), provider, JSON.stringify(details), now);
   return id;
 }
 
 function getMappedCanonical(provider, entityType, externalId) {
   if (!externalId) return null;
-  const row = db
-    .prepare("SELECT canonical_id FROM provider_mappings WHERE provider = ? AND entity_type = ? AND external_id = ?")
-    .get(provider, entityType, String(externalId));
+  const row = stmts.getMapped.get(provider, entityType, String(externalId));
   return row?.canonical_id || null;
 }
 
 function upsertMapping({ provider, entityType, externalId, canonicalId, externalName, confidence, matchMethod }) {
   if (!externalId || !canonicalId) return;
   const now = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO provider_mappings (
-      provider, entity_type, external_id, canonical_id, external_name, confidence, match_method, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(provider, entity_type, external_id) DO UPDATE SET
-      canonical_id = excluded.canonical_id,
-      external_name = excluded.external_name,
-      confidence = excluded.confidence,
-      match_method = excluded.match_method,
-      updated_at = excluded.updated_at
-  `).run(provider, entityType, String(externalId), canonicalId, String(externalName || ""), confidence, matchMethod, now);
+  stmts.upsertMap.run(provider, entityType, String(externalId), canonicalId, String(externalName || ""), confidence, matchMethod, now);
 }
 
 export function resolveCompetition({
@@ -174,11 +270,7 @@ export function resolveCompetition({
   const existingId = ext ? getMappedCanonical(provider, "competition", ext) : null;
   if (existingId) {
     if (coverage) {
-      db.prepare("UPDATE competitions SET coverage_json = ?, updated_at = ? WHERE id = ?").run(
-        JSON.stringify(coverage),
-        now,
-        existingId
-      );
+      stmts.updCompCov.run(JSON.stringify(coverage), now, existingId);
     }
     return existingId;
   }
@@ -188,9 +280,7 @@ export function resolveCompetition({
   let matchMethod = "provider_native";
 
   if (norm) {
-    const candidates = db
-      .prepare("SELECT id, canonical_name, normalized_name, country FROM competitions WHERE normalized_name = ?")
-      .all(norm);
+    const candidates = stmts.findCompNorm.all(norm);
 
     if (candidates.length === 1) {
       const c = candidates[0];
@@ -233,15 +323,7 @@ export function resolveCompetition({
 
   const canonicalId = matched || `comp:${provider}:${ext}`;
   if (!matched) {
-    db.prepare(`
-      INSERT INTO competitions (
-        id, canonical_name, normalized_name, country, competition_type, tier, active, coverage_json, primary_source, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        canonical_name = excluded.canonical_name,
-        coverage_json = CASE WHEN excluded.coverage_json != '{}' THEN excluded.coverage_json ELSE competitions.coverage_json END,
-        updated_at = excluded.updated_at
-    `).run(
+    stmts.insertComp.run(
       canonicalId,
       cleanName,
       norm || cleanName.toLowerCase(),
@@ -277,11 +359,7 @@ export function resolveTeam({ provider, externalId, name, country = "", logoUrl 
   const existingId = ext ? getMappedCanonical(provider, "team", ext) : null;
   if (existingId) {
     if (logoUrl) {
-      db.prepare("UPDATE teams SET logo_url = COALESCE(NULLIF(logo_url, ''), ?), updated_at = ? WHERE id = ?").run(
-        logoUrl,
-        now,
-        existingId
-      );
+      stmts.updTeamLogo.run(logoUrl, now, existingId);
     }
     return existingId;
   }
@@ -291,9 +369,7 @@ export function resolveTeam({ provider, externalId, name, country = "", logoUrl 
   let matchMethod = "provider_native";
 
   if (norm) {
-    const exactRows = db
-      .prepare("SELECT id, canonical_name, country FROM teams WHERE normalized_name = ?")
-      .all(norm);
+    const exactRows = stmts.findTeamNorm.all(norm);
 
     if (exactRows.length === 1) {
       const c = exactRows[0];
@@ -326,9 +402,7 @@ export function resolveTeam({ provider, externalId, name, country = "", logoUrl 
       // Check high-confidence token similarity ONLY if unambiguous, otherwise flag
       const tokens = norm.split(" ").filter((t) => t.length >= 4);
       if (tokens.length > 0) {
-        const candidates = db
-          .prepare("SELECT id, canonical_name, normalized_name, country FROM teams WHERE normalized_name LIKE ? LIMIT 15")
-          .all(`%${tokens[0]}%`);
+        const candidates = stmts.findTeamLike.all(`%${tokens[0]}%`);
         let best = null;
         for (const c of candidates) {
           const sim = tokenSimilarity(cleanName, c.canonical_name);
@@ -366,14 +440,15 @@ export function resolveTeam({ provider, externalId, name, country = "", logoUrl 
 
   const canonicalId = matched || `team:${provider}:${ext}`;
   if (!matched) {
-    db.prepare(`
-      INSERT INTO teams (id, canonical_name, normalized_name, country, logo_url, primary_source, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        canonical_name = excluded.canonical_name,
-        logo_url = COALESCE(NULLIF(teams.logo_url, ''), excluded.logo_url),
-        updated_at = excluded.updated_at
-    `).run(canonicalId, cleanName || ext, norm || ext.toLowerCase(), String(country || ""), String(logoUrl || ""), provider, now);
+    stmts.insertTeam.run(
+      canonicalId,
+      cleanName || ext,
+      norm || ext.toLowerCase(),
+      String(country || ""),
+      String(logoUrl || ""),
+      provider,
+      now
+    );
   }
 
   if (ext) {
@@ -407,27 +482,13 @@ export function resolvePlayer({
   const existingId = ext ? getMappedCanonical(provider, "player", ext) : null;
   if (existingId) {
     if (marketValueEur !== null && marketValueEur !== undefined) {
-      db.prepare("UPDATE players SET market_value_eur = ?, updated_at = ? WHERE id = ?").run(
-        Number(marketValueEur),
-        now,
-        existingId
-      );
+      stmts.updPlayerVal.run(Number(marketValueEur), now, existingId);
     }
     return existingId;
   }
 
   const canonicalId = `player:${provider}:${ext}`;
-  db.prepare(`
-    INSERT INTO players (
-      id, canonical_name, normalized_name, position, country, current_team_id, market_value_eur, primary_source, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      canonical_name = excluded.canonical_name,
-      position = COALESCE(NULLIF(excluded.position, ''), players.position),
-      current_team_id = COALESCE(NULLIF(excluded.current_team_id, ''), players.current_team_id),
-      market_value_eur = COALESCE(excluded.market_value_eur, players.market_value_eur),
-      updated_at = excluded.updated_at
-  `).run(
+  stmts.insertPlayer.run(
     canonicalId,
     cleanName || ext,
     norm || ext.toLowerCase(),
@@ -489,29 +550,15 @@ export function upsertCanonicalFixture({
 
   let canonicalId = ext ? getMappedCanonical(provider, "fixture", ext) : null;
   if (!canonicalId && matchDate && homeTeamId && awayTeamId) {
-    const byTeams = db
-      .prepare(
-        "SELECT id FROM fixtures WHERE match_date = ? AND home_team_id = ? AND away_team_id = ? LIMIT 1"
-      )
-      .get(matchDate, homeTeamId, awayTeamId);
+    const byTeams = stmts.findFixByTeams.get(matchDate, homeTeamId, awayTeamId);
     if (byTeams) canonicalId = byTeams.id;
   }
 
-  const existing = canonicalId
-    ? db.prepare("SELECT * FROM fixtures WHERE id = ?").get(canonicalId)
-    : null;
+  const existing = canonicalId ? stmts.getFixById.get(canonicalId) : null;
 
   if (!existing) {
     canonicalId = canonicalId || `fix:${provider}:${ext || `${matchDate}_${homeTeamId}_${awayTeamId}`}`;
-    db.prepare(`
-      INSERT INTO fixtures (
-        id, match_date, kickoff_time, season, competition_id, competition_name, country_name,
-        home_team_id, away_team_id, home_team_name, away_team_name,
-        home_score, away_score, ht_home_score, ht_away_score, home_position, away_position,
-        status, raw_status, has_match_stats, has_events, has_lineups, has_odds,
-        authoritative_source, quality_score, odds_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
+    stmts.insertFix.run(
       canonicalId,
       matchDate,
       kickoffTime,
@@ -585,30 +632,7 @@ export function upsertCanonicalFixture({
       nextStatus = "live";
     }
 
-    db.prepare(`
-      UPDATE fixtures SET
-        kickoff_time = COALESCE(NULLIF(?, ''), kickoff_time),
-        season = COALESCE(NULLIF(?, ''), season),
-        competition_id = COALESCE(NULLIF(?, ''), competition_id),
-        competition_name = COALESCE(NULLIF(?, ''), competition_name),
-        country_name = COALESCE(NULLIF(?, ''), country_name),
-        home_score = ?,
-        away_score = ?,
-        ht_home_score = COALESCE(?, ht_home_score),
-        ht_away_score = COALESCE(?, ht_away_score),
-        home_position = COALESCE(?, home_position),
-        away_position = COALESCE(?, away_position),
-        status = ?,
-        raw_status = COALESCE(NULLIF(?, ''), raw_status),
-        has_match_stats = MAX(has_match_stats, ?),
-        has_events = MAX(has_events, ?),
-        has_lineups = MAX(has_lineups, ?),
-        has_odds = MAX(has_odds, ?),
-        authoritative_source = ?,
-        odds_json = CASE WHEN ? = 1 THEN ? ELSE odds_json END,
-        updated_at = ?
-      WHERE id = ?
-    `).run(
+    stmts.updateFix.run(
       kickoffTime,
       season,
       competitionId,

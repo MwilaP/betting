@@ -15,11 +15,12 @@ delete process.env.API_FOOTBALL_KEY;
 const { db } = await import("../server/db.js");
 const { importKaggleDirectory, DEFAULT_KAGGLE_CUTOFF } = await import("../server/dataLayer/kaggleImporter.js");
 const { getApiFootballStatus, syncFixturesForDate } = await import("../server/dataLayer/apiFootballSync.js");
+const { importFootballDataUkCsvText } = await import("../server/dataLayer/footballDataUkImporter.js");
 const { getDataHealthReport, runDataQualityAudit } = await import("../server/dataLayer/dataValidator.js");
 const { getUnifiedFeatureVectors, computeTeamPeriodStats } = await import("../server/dataLayer/featureStore.js");
 const { resolveTeam } = await import("../server/dataLayer/entityMapper.js");
 const { evaluateStrategy } = await import("../server/strategyEngine.js");
-const { gradeLeg } = await import("../server/settlement.js");
+const { gradeLeg, computePerformanceSummary } = await import("../server/settlement.js");
 
 // Build realistic sample Kaggle dataset (16 historical matches across 2 clubs + 1 post-cutoff match + 1 duplicate)
 fs.writeFileSync(
@@ -140,19 +141,64 @@ assert.equal(afStatus.configured, false);
 const syncRes = await syncFixturesForDate("2026-12-02");
 assert.equal(syncRes.configured, false);
 
-// Test 5: Settlement grading for DNB + Team Goals
+// Test 5: Settlement grading for DNB + Team Goals + Strategy ROI Breakdown
 assert.equal(gradeLeg({ market: "Draw No Bet", pick: "DNB Home" }, { state: "finished", homeScore: 1, awayScore: 1 }), "push");
 assert.equal(gradeLeg({ market: "Draw No Bet", pick: "DNB Home" }, { state: "finished", homeScore: 2, awayScore: 1 }), "won");
 assert.equal(gradeLeg({ market: "Draw No Bet", pick: "DNB Away" }, { state: "finished", homeScore: 2, awayScore: 1 }), "lost");
 assert.equal(gradeLeg({ market: "Team Goals", pick: "Home Over 1.5" }, { state: "finished", homeScore: 2, awayScore: 0 }), "won");
 assert.equal(gradeLeg({ market: "Team Goals", pick: "Away Over 0.5" }, { state: "finished", homeScore: 2, awayScore: 0 }), "lost");
 
+const perfSummary = computePerformanceSummary([
+  {
+    stake: 10,
+    totalOdds: 2.0,
+    potentialPayout: 20,
+    status: "won",
+    legs: [{ strategyId: "s1", strategyName: "Goals Hunter", market: "Over/Under", odds: 2.0, outcome: "won" }],
+  },
+  {
+    stake: 10,
+    totalOdds: 1.8,
+    potentialPayout: 18,
+    status: "lost",
+    legs: [{ strategyId: "s1", strategyName: "Goals Hunter", market: "Over/Under", odds: 1.8, outcome: "lost" }],
+  },
+]);
+assert.equal(perfSummary.strategyBreakdown.length, 1);
+assert.equal(perfSummary.strategyBreakdown[0].hitRate, 50);
+assert.equal(perfSummary.strategyBreakdown[0].unitRoi, 0);
+
+// Test 5b: Football-Data.co.uk Shots / SOT / Corners / Fouls / Cards / HT import + AND/OR rules
+const fdukRes = importFootballDataUkCsvText({
+  csvText: [
+    "Div,Date,HomeTeam,AwayTeam,FTHG,FTAG,HTHG,HTAG,HS,AS,HST,AST,HF,AF,HC,AC,HY,AY,HR,AR,B365H,B365D,B365A,B365>2.5,B365<2.5",
+    "E0,05/10/2025,Arsenal,Chelsea,3,1,2,0,16,8,7,3,10,12,8,4,2,3,0,0,1.75,3.8,4.5,1.65,2.2",
+  ].join("\n"),
+  leagueCode: "E0",
+  leagueName: "Premier League",
+  country: "England",
+  seasonCode: "2526",
+  cutoffDate: "2026-06-12",
+});
+assert.equal(fdukRes.imported, 1);
+assert.equal(fdukRes.withStats, 1);
+
+const orEval = await evaluateStrategy({
+  objective: "over_25",
+  conditions: [
+    { combinator: "AND", target: "home", stat: "over_25_pct", period: "l5", op: ">=", value: 999 },
+    { combinator: "OR", target: "home", stat: "over_25_pct", period: "l5", op: ">=", value: 40 },
+  ],
+});
+assert.ok(orEval.backtest.sampleSize > 0, "OR branch should match even when first AND branch is impossible");
+
 // Test 6: Health Report & Data Audit
 runDataQualityAudit();
 const health = getDataHealthReport();
 const kaggleFin = db.prepare("SELECT COUNT(*) AS c FROM fixtures WHERE authoritative_source = 'kaggle'").get()?.c || 0;
 assert.equal(kaggleFin, 42, "Should retain all 42 Kaggle fixtures in unified fixtures table");
-assert.ok(health.counts.finishedFixtures >= 42, "Unified fixtures must contain Kaggle + any synced fixtures");
+assert.ok(health.counts.withMatchStats >= 1, "Football-Data.co.uk match stats must be recorded");
+assert.ok(health.counts.finishedFixtures >= 43, "Unified fixtures must contain Kaggle + Football-Data.co.uk + synced fixtures");
 
 // Clean up temp folder
 try {

@@ -72,24 +72,27 @@ export default function StrategiesPage() {
 
   // Saved Strategies & Historical DB Lab state
   const [savedStrategies, setSavedStrategies] = useState([]);
+  const [strategyPerf, setStrategyPerf] = useState([]);
   const [dataHealth, setDataHealth] = useState(null);
   const [kaggleDirPath, setKaggleDirPath] = useState("");
   const [kaggleCutoff, setKaggleCutoff] = useState("2026-06-12");
   const [importingKaggleDir, setImportingKaggleDir] = useState(false);
-  const [syncingApiFootball, setSyncingApiFootball] = useState(false);
+  const [syncingFduk, setSyncingFduk] = useState(false);
   const [syncingDb, setSyncingDb] = useState(false);
   const [importingCsv, setImportingCsv] = useState(false);
 
   const loadMetaAndSaved = useCallback(async () => {
     try {
-      const [mRes, sRes, hRes] = await Promise.all([
+      const [mRes, sRes, hRes, pRes] = await Promise.all([
         apiFetch("/api/strategies/meta"),
         apiFetch("/api/strategies"),
         apiFetch("/api/data/health").catch(() => null),
+        apiFetch("/api/strategies/performance").catch(() => null),
       ]);
       setMeta(mRes);
       setSavedStrategies(sRes.strategies || []);
       if (hRes?.health) setDataHealth(hRes.health);
+      if (pRes?.strategyBreakdown) setStrategyPerf(pRes.strategyBreakdown);
     } catch (err) {
       pushToast(err.message || "Could not load Strategy Engine metadata.", "error");
     } finally {
@@ -296,22 +299,18 @@ export default function StrategiesPage() {
     }
   };
 
-  const handleSyncApiFootball = async () => {
-    setSyncingApiFootball(true);
+  const handleSyncFootballDataUk = async () => {
+    setSyncingFduk(true);
     try {
-      const res = await apiFetch("/api/data/sync/api-football", { method: "POST", body: {} });
+      const res = await apiFetch("/api/data/sync/football-data-uk", { method: "POST", body: {} });
       if (res.health) setDataHealth(res.health);
-      if (res.result?.configured === false) {
-        pushToast(res.result.message, "info");
-      } else {
-        pushToast(
-          `API-Football synced ${res.result?.upserted || 0} fixtures (+${res.result?.statsFetched || 0} match stats).`
-        );
-      }
+      pushToast(
+        `Synced ${res.result?.totalImported?.toLocaleString() || 0} Football-Data.co.uk matches (${res.result?.totalWithStats?.toLocaleString() || 0} with shots/corners).`
+      );
     } catch (err) {
-      pushToast(err.message || "API-Football sync failed.", "error");
+      pushToast(err.message || "Football-Data.co.uk sync failed.", "error");
     } finally {
-      setSyncingApiFootball(false);
+      setSyncingFduk(false);
     }
   };
 
@@ -766,6 +765,16 @@ export default function StrategiesPage() {
                             Score {s.evaluation.score.total}/100
                           </span>
                         )}
+                        {(() => {
+                          const lp = strategyPerf.find((p) => p.strategyId === s.id || p.strategyName === s.name);
+                          if (!lp || lp.total === 0) return null;
+                          return (
+                            <span className="rounded-full bg-amber-400/20 px-2 py-0.5 font-odds text-[10px] font-extrabold text-amber-800 dark:text-amber-300">
+                              Live: {lp.won}W-{lp.lost}L{lp.hitRate !== null ? ` (${lp.hitRate}%)` : ""}
+                              {lp.unitRoi !== null ? ` · ${lp.unitRoi >= 0 ? "+" : ""}${lp.unitRoi}% ROI` : ""}
+                            </span>
+                          );
+                        })()}
                       </div>
                       <div className="mt-0.5 text-xs text-[#7A8291] dark:text-[#9AA1AE]">
                         Target: {s.evaluation?.objectiveLabel || s.objective} · {s.conditions.length} rules · Sample{" "}
@@ -865,10 +874,10 @@ export default function StrategiesPage() {
             <div className="border-t border-[#ECEFF4] pt-3 dark:border-[#262B3D] space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-extrabold text-[#12141C] dark:text-white">
-                  Hybrid Data Health (Kaggle + API-Football)
+                  Hybrid Data Health (Kaggle + Football-Data)
                 </span>
-                <span className="rounded-full bg-[#EEF1FE] px-2 py-0.5 font-odds text-[10px] font-bold text-[#374DF5]">
-                  {dataHealth?.apiFootballStatus?.configured ? "API Key Active" : "API Key Optional"}
+                <span className="rounded-full bg-[#EAFBF1] px-2 py-0.5 font-odds text-[10px] font-bold text-[#0F9D58]">
+                  Zero-Cost Stack
                 </span>
               </div>
 
@@ -923,15 +932,15 @@ export default function StrategiesPage() {
 
               <button
                 type="button"
-                onClick={handleSyncApiFootball}
-                disabled={syncingApiFootball}
+                onClick={handleSyncFootballDataUk}
+                disabled={syncingFduk}
                 className="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl border border-[#DCE2EC] bg-white text-[11px] font-extrabold text-[#12141C] hover:border-[#374DF5] disabled:opacity-50 dark:border-[#32384E] dark:bg-[#202434] dark:text-white"
               >
-                <RefreshCw className={`h-3.5 w-3.5 text-[#374DF5] ${syncingApiFootball ? "animate-spin" : ""}`} />
+                <RefreshCw className={`h-3.5 w-3.5 text-[#374DF5] ${syncingFduk ? "animate-spin" : ""}`} />
                 <span>
-                  {syncingApiFootball
-                    ? "Syncing API-Football..."
-                    : `Sync API-Football (${dataHealth?.apiFootballStatus?.requestsUsedToday || 0}/${dataHealth?.apiFootballStatus?.dailyLimit || 100} req)`}
+                  {syncingFduk
+                    ? "Syncing Football-Data.co.uk..."
+                    : "Sync Football-Data.co.uk (15 Leagues / 6 Seasons)"}
                 </span>
               </button>
 

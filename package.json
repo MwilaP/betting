@@ -8,7 +8,8 @@
     "dev:client": "vite",
     "build": "vite build",
     "start": "node server/index.js",
-    "import:kaggle": "node scripts/import-kaggle.js"
+    "import:kaggle": "node scripts/import-kaggle.js",
+    "load:historical": "node scripts/load-historical-data.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",

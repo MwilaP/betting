@@ -490,11 +490,6 @@ export function startControlledSyncScheduler(syncFn) {
   const runSafe = async () => {
     try {
       if (typeof syncFn === "function") await syncFn();
-      const status = getApiFootballStatus();
-      if (status.configured) {
-        const d0 = todayUtc();
-        await syncFixturesForDate(d0, { fetchStats: true, maxStatsCalls: 15 }).catch(() => {});
-      }
     } catch {
       // keep background scheduler resilient
     }
