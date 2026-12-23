@@ -217,10 +217,13 @@ export async function apiFootballFetch(
           }
           const e = new Error(`API-Football error: ${errStr}`);
           if (isRateErr) e.status = 429;
+          if (!isRateErr) e.noRetry = true;
           throw e;
         }
         if (Array.isArray(json?.errors) && json.errors.length > 0) {
-          throw new Error(`API-Football error: ${JSON.stringify(json.errors)}`);
+          const e = new Error(`API-Football error: ${JSON.stringify(json.errors)}`);
+          e.noRetry = true;
+          throw e;
         }
 
         const fetchedAt = new Date().toISOString();
@@ -237,6 +240,9 @@ export async function apiFootballFetch(
         return { fromCache: false, data: json };
       } catch (err) {
         lastErr = err;
+        if (err?.noRetry) {
+          throw err;
+        }
         if (err?.status === 429 && allowStaleOnQuota) {
           const stale = getStaleCacheEntry(cacheKey);
           if (stale) return stale;

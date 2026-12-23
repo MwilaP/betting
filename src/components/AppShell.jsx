@@ -240,26 +240,26 @@ export default function AppShell() {
 
       {/* SofaScore Royal Cobalt Top Header */}
       <header className="sticky top-0 z-30 bg-[#2C3EC4] text-white shadow-sm dark:bg-[#19225C]">
-        <div className="mx-auto flex h-14 max-w-[1280px] items-center justify-between gap-3 px-3 sm:px-4">
-          <div className="flex items-center gap-6">
+        <div className="mx-auto flex h-14 max-w-[1280px] items-center justify-between gap-2 px-3 sm:px-4">
+          <div className="flex shrink-0 items-center gap-3 2xl:gap-5">
             <BrandLogo onCobalt to="/app" />
 
             {/* Desktop Segmented Navigation (SofaScore White Active Pill) */}
-            <nav className="hidden items-center gap-1 lg:flex" aria-label="Main navigation">
+            <nav className="hidden items-center gap-0.5 lg:flex" aria-label="Main navigation">
               {topDesktopNav.map(({ to, label, icon: Icon, end }) => (
                 <NavLink
                   key={to}
                   to={to}
                   end={end}
                   className={({ isActive }) =>
-                    `inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-extrabold tracking-wide transition ${
+                    `inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-[11px] font-extrabold tracking-wide transition 2xl:gap-1.5 2xl:px-3 2xl:text-xs ${
                       isActive
                         ? "bg-white text-[#2C3EC4] shadow-2xs"
                         : "text-white/90 hover:bg-white/12 hover:text-white"
                     }`
                   }
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
                   <span>{label}</span>
                 </NavLink>
               ))}
@@ -267,18 +267,19 @@ export default function AppShell() {
           </div>
 
           {/* Right Controls: Search + Theme + Profile */}
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             {/* Desktop Search Trigger Pill ("Search AlphaSport Ctrl+K") */}
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="hidden h-9 w-56 items-center justify-between rounded-full bg-white/15 px-3.5 text-xs text-white/85 transition hover:bg-white/22 sm:flex xl:w-64"
+              aria-label="Search matches and leagues"
+              className="hidden h-9 items-center justify-between gap-2 rounded-full bg-white/15 px-3 text-xs text-white/85 transition hover:bg-white/22 sm:flex lg:w-9 lg:justify-center lg:px-0 xl:w-48 xl:justify-between xl:px-3"
             >
-              <span className="inline-flex items-center gap-2">
-                <Search className="h-3.5 w-3.5" />
-                <span>Search matches, leagues...</span>
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                <Search className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden truncate whitespace-nowrap xl:inline">Search matches...</span>
               </span>
-              <kbd className="rounded bg-white/15 px-1.5 py-0.5 font-sans text-[10px] font-semibold">
+              <kbd className="hidden shrink-0 whitespace-nowrap rounded bg-white/15 px-1.5 py-0.5 font-sans text-[10px] font-semibold xl:inline">
                 Ctrl K
               </kbd>
             </button>

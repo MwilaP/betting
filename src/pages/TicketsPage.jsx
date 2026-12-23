@@ -139,20 +139,29 @@ export default function TicketsPage() {
   const [expanded, setExpanded] = useState({});
   const [showMarkets, setShowMarkets] = useState(false);
   const [loading, setLoading] = useState(() => !peekApiCache("/api/tickets"));
+  const [loadError, setLoadError] = useState("");
+  const [syncStatus, setSyncStatus] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
   const loadTickets = () => {
+    setLoadError("");
     if (!peekApiCache("/api/tickets")) setLoading(true);
     apiFetch("/api/tickets")
       .then((d) => {
         setTickets(d.tickets || []);
         if (d.sync && (d.sync.updatedTickets > 0 || d.sync.updatedLegs > 0)) {
-          pushToast(`Auto-settled ${d.sync.updatedLegs} leg(s) across ${d.sync.updatedTickets || 1} ticket(s)!`);
+          const msg = `Auto-settled ${d.sync.updatedLegs} leg(s) across ${d.sync.updatedTickets || 1} ticket(s)`;
+          setSyncStatus(msg);
+          pushToast(`${msg}!`);
         }
       })
-      .catch((e) => pushToast(e.message || "Failed to load tickets", "error"))
+      .catch((e) => {
+        const msg = e.message || "Failed to load tickets";
+        setLoadError(msg);
+        pushToast(msg, "error");
+      })
       .finally(() => setLoading(false));
   };
 
@@ -162,18 +171,21 @@ export default function TicketsPage() {
 
   const handleManualSync = async () => {
     setSyncing(true);
+    setLoadError("");
     try {
       const d = await apiFetch("/api/tickets/sync", { method: "POST" });
       setTickets(d.tickets || []);
       const { updatedTickets = 0, updatedLegs = 0 } = d.sync || {};
-      pushToast(
+      const msg =
         updatedLegs > 0 || updatedTickets > 0
-          ? `Synced live scores: ${updatedLegs} leg(s) settled!`
-          : "All live scores and ticket statuses are up to date.",
-        "info"
-      );
+          ? `Synced just now · ${updatedLegs} leg(s) settled`
+          : "Synced just now · All scores up to date";
+      setSyncStatus(msg);
+      pushToast(msg, updatedLegs > 0 ? "success" : "info");
     } catch (err) {
-      pushToast(err.message || "Could not sync live scores.", "error");
+      const msg = err.message || "Could not sync live scores.";
+      setSyncStatus(`Sync failed: ${msg}`);
+      pushToast(msg, "error");
     } finally {
       setSyncing(false);
     }
@@ -213,6 +225,11 @@ export default function TicketsPage() {
           <p className="text-xs text-[#7A8291] dark:text-[#9AA1AE]">
             Auto-settled against live match results with bankroll &amp; ROI tracking
           </p>
+          {syncStatus && (
+            <div className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-[#EEF1FE] px-2.5 py-0.5 text-[11px] font-bold text-[#374DF5] dark:bg-[#242B4D] dark:text-[#8090FF]">
+              {syncStatus}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-2">
           {tickets.length > 0 && (
@@ -392,6 +409,21 @@ export default function TicketsPage() {
 
       {loading ? (
         <LoadingList rows={3} />
+      ) : loadError && tickets.length === 0 ? (
+        <EmptyState
+          icon={Ticket}
+          title="Could not load tickets"
+          description={loadError}
+          action={
+            <button
+              type="button"
+              onClick={loadTickets}
+              className="inline-flex h-9 items-center gap-2 rounded-full bg-[#374DF5] px-4 text-xs font-extrabold text-white hover:bg-[#2C3EC4]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Retry
+            </button>
+          }
+        />
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={Ticket}
@@ -483,13 +515,10 @@ export default function TicketsPage() {
                         leg.awayScore !== null &&
                         leg.awayScore !== undefined;
                       const isLive = leg.matchState === "live";
-                      return (
-                        <Link
-                          key={leg.id}
-                          to={`/app/match/${leg.matchId}?tab=analysis`}
-                          state={{ from: "/app/tickets", fromLabel: "My Tickets" }}
-                          className="flex items-center justify-between gap-3 px-4 py-3 text-xs transition hover:bg-[#EEF1FE]/60 dark:hover:bg-[#222636]"
-                        >
+                      const linkMatchId =
+                        leg.resolvedMatchId || (leg.matchDate && leg.matchDate >= "2026-12-20" ? leg.matchId : null);
+                      const rowBody = (
+                        <>
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
                               <span className="truncate font-bold text-[#12141C] dark:text-white">
@@ -504,6 +533,11 @@ export default function TicketsPage() {
                                 <span className="inline-flex shrink-0 items-center gap-1 font-odds text-[10px] font-bold text-[#D92D20]">
                                   <span className="h-1.5 w-1.5 rounded-full bg-[#D92D20] animate-pulse" />
                                   {leg.liveStatus || "LIVE"}
+                                </span>
+                              )}
+                              {!linkMatchId && (
+                                <span className="shrink-0 rounded bg-[#EDF1F6] px-1.5 py-0.5 text-[10px] font-bold text-[#7A8291] dark:bg-[#242838] dark:text-[#9AA1AE]">
+                                  Archived
                                 </span>
                               )}
                             </div>
@@ -526,7 +560,25 @@ export default function TicketsPage() {
                             </span>
                             <OutcomeBadge outcome={leg.outcome} />
                           </div>
+                        </>
+                      );
+
+                      return linkMatchId ? (
+                        <Link
+                          key={leg.id}
+                          to={`/app/match/${linkMatchId}?tab=analysis`}
+                          state={{ from: "/app/tickets", fromLabel: "My Tickets" }}
+                          className="flex items-center justify-between gap-3 px-4 py-3 text-xs transition hover:bg-[#EEF1FE]/60 dark:hover:bg-[#222636]"
+                        >
+                          {rowBody}
                         </Link>
+                      ) : (
+                        <div
+                          key={leg.id}
+                          className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
+                        >
+                          {rowBody}
+                        </div>
                       );
                     })}
                   </div>

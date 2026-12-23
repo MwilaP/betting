@@ -815,6 +815,63 @@ export async function fetchApiFootballGames(dayStr, forceRefresh = false, normal
   return games;
 }
 
+/**
+ * Odds-free lightweight fixture score fetcher (1 API call per date, 0 odds, 0 standings).
+ * Past dates are cached for 24h and never re-fetched on manual sync to protect Free-tier quota.
+ */
+export async function fetchApiFootballFixturesOnly(dayStr, forceRefresh = false) {
+  const today = todayUtc();
+  const isPast = dayStr < today;
+  const ttlMs = isPast
+    ? 24 * 60 * 60 * 1000
+    : dayStr === today
+      ? 5 * 60 * 1000
+      : 3 * 60 * 60 * 1000;
+
+  const fxRes = await apiFootballFetch(
+    "fixtures",
+    { date: dayStr },
+    { ttlMs, bypassCache: isPast ? false : Boolean(forceRefresh) }
+  );
+
+  const rawList = Array.isArray(fxRes.data?.response) ? fxRes.data.response : [];
+  mirrorApiFootballFixturesToCanonical(rawList);
+
+  return rawList
+    .filter((item) => item?.fixture?.id)
+    .map((item) => {
+      const fx = item.fixture;
+      const tm = item.teams || {};
+      const gl = item.goals || {};
+      const st = mapFixtureStatus(fx.status?.short, fx.status?.long, fx.status?.elapsed);
+      const state =
+        st.live === "1"
+          ? "live"
+          : ["FT", "AET", "PEN", "PST", "CANC", "ABD", "AWD", "WO"].includes(st.short)
+            ? "finished"
+            : "upcoming";
+      const displayStatus =
+        state === "live"
+          ? /^half\s*time$/i.test(st.status)
+            ? "LIVE HT"
+            : `LIVE ${st.status}`.trim()
+          : st.short || st.status || "UPCOMING";
+
+      return {
+        id: String(fx.id),
+        afExternalId: String(fx.id),
+        matchDate: String(fx.date || dayStr).slice(0, 10),
+        homeTeam: tm.home?.name || "",
+        awayTeam: tm.away?.name || "",
+        homeScore: gl.home !== null && gl.home !== undefined ? Number(gl.home) : null,
+        awayScore: gl.away !== null && gl.away !== undefined ? Number(gl.away) : null,
+        state,
+        status: displayStatus,
+        rawStatus: fx.status?.long || fx.status?.short || "",
+      };
+    });
+}
+
 export async function fetchApiFootballRawGameDetail(matchId, forceRefresh = false, normalizeFn) {
   const fxRes = await apiFootballFetch(
     "fixtures",
