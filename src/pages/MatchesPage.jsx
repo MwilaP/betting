@@ -4,7 +4,6 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
-  Crown,
   Globe,
   Search,
   SlidersHorizontal,
@@ -64,7 +63,9 @@ export default function MatchesPage() {
   const [stateFilter, setStateFilter] = useState(() =>
     urlDay === "live" ? "live" : savedUi.stateFilter || "all"
   );
-  const [scopeTab, setScopeTab] = useState(savedUi.scopeTab || "all"); // "all" | "favourites" | "vip"
+  const [scopeTab, setScopeTab] = useState(
+    savedUi.scopeTab === "vip" ? "all" : savedUi.scopeTab || "all"
+  ); // "all" | "favourites"
 
   const [selectedLeagues, setSelectedLeagues] = useState(() => parseInitialLeagues(searchParams));
   const [probKey, setProbKey] = useState(() => searchParams.get("probKey") || "ai_confidence");
@@ -164,8 +165,6 @@ export default function MatchesPage() {
     let list = matches;
     if (scopeTab === "favourites") {
       list = list.filter((m) => favoriteLeagues.includes(m.leagueId));
-    } else if (scopeTab === "vip") {
-      list = list.filter((m) => m.isVip);
     }
     if (stateFilter === "live") return list.filter((m) => m.state === "live");
     if (stateFilter === "finished") return list.filter((m) => m.state === "finished");
@@ -351,13 +350,12 @@ export default function MatchesPage() {
         {/* CENTER COLUMN: SofaScore Unified Match Centre Card (Scores + AI Tip Only) */}
         <div className="min-w-0 space-y-3">
           <div className="sofa-card overflow-hidden">
-            {/* Row 1: SofaScore View Scope Tabs (All | Favourites | VIP) + < Today > Date Stepper */}
+            {/* Row 1: SofaScore View Scope Tabs (All | Favourites) + < Today > Date Stepper */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEFF4] px-3 pt-2.5 pb-2 sm:px-4 dark:border-[#262B3D]">
               <div className="flex items-center gap-4" role="tablist" aria-label="Competition scope">
                 {[
                   { id: "all", label: "All" },
                   { id: "favourites", label: "Favourites" },
-                  { id: "vip", label: "VIP", icon: Crown },
                 ].map((t) => {
                   const active = scopeTab === t.id;
                   const Icon = t.icon;

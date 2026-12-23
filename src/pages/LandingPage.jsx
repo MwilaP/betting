@@ -196,7 +196,7 @@ export default function LandingPage() {
             { label: "Active Fixtures", value: stats.totalMatches },
             { label: "Covered Competitions", value: stats.totalLeagues },
             { label: "Recent AI Hit Rate", value: `${stats.winRate}%` },
-            { label: "VIP Selections", value: stats.vipCount },
+            { label: "High-Confidence Picks", value: stats.vipCount },
           ].map((item) => (
             <div key={item.label} className="sofa-card p-4">
               <div className="font-odds text-2xl font-extrabold text-[#374DF5] dark:text-[#7C8DFF]">

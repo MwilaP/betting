@@ -189,7 +189,7 @@ export default function ProfilePage() {
               className="h-4 w-4 rounded accent-[#374DF5]"
             />
             <Bell className="h-4 w-4 text-[#7A8291]" />
-            Match &amp; VIP pick notifications
+            Match &amp; AI pick notifications
           </label>
 
           <button

@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronUp, Crown, ExternalLink, Plus, Sparkles } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, ExternalLink, Plus, Sparkles } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { formatOdds } from "../../lib/api.js";
 import { OutcomeBadge } from "../UI.jsx";
@@ -166,11 +166,6 @@ export default function MatchRow({
           </span>
 
           <div className="mt-1 flex flex-wrap items-center justify-end gap-1">
-            {match.isVip && (
-              <span className="inline-flex items-center gap-0.5 rounded bg-amber-400/20 px-1.5 py-0.2 text-[9px] font-extrabold text-amber-700 dark:text-amber-300">
-                <Crown className="h-2.5 w-2.5" /> VIP
-              </span>
-            )}
             <span className="font-odds text-[10px] font-bold text-[#7A8291] dark:text-[#9AA1AE]">
               {match.confidence}%
             </span>
@@ -276,11 +271,6 @@ export default function MatchRow({
 
             {/* Subtle SofaScore-styled AI Prediction & Confidence Strip */}
             <div className="mt-1 flex flex-wrap items-center gap-1">
-              {match.isVip && (
-                <span className="inline-flex items-center gap-0.5 rounded bg-amber-400/20 px-1 py-0.2 text-[9px] font-extrabold text-amber-700 dark:text-amber-300">
-                  <Crown className="h-2.5 w-2.5" /> VIP
-                </span>
-              )}
               <span className="inline-flex max-w-full items-center gap-1 rounded bg-[#EEF1FE] px-1.5 py-0.5 text-[10px] font-bold text-[#374DF5] dark:bg-[#242B4D] dark:text-[#8090FF]">
                 <Sparkles className="h-2.5 w-2.5 shrink-0" />
                 <span className="truncate">{match.aiPick}</span>

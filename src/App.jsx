@@ -24,7 +24,6 @@ const MatchDetailPage = lazy(() => import("./pages/MatchDetailPage.jsx"));
 const GeneratorPage = lazy(() => import("./pages/GeneratorPage.jsx"));
 const TicketsPage = lazy(() => import("./pages/TicketsPage.jsx"));
 const LeaguesPage = lazy(() => import("./pages/LeaguesPage.jsx"));
-const VipPage = lazy(() => import("./pages/VipPage.jsx"));
 const StrategiesPage = lazy(() => import("./pages/StrategiesPage.jsx"));
 const ProfilePage = lazy(() => import("./pages/ProfilePage.jsx"));
 
@@ -122,7 +121,7 @@ function AppRoutes() {
             <Route path="strategies" element={<StrategiesPage />} />
             <Route path="tickets" element={<TicketsPage />} />
             <Route path="leagues" element={<LeaguesPage />} />
-            <Route path="vip" element={<VipPage />} />
+            <Route path="vip" element={<Navigate to="/app" replace />} />
             <Route path="profile" element={<ProfilePage />} />
           </Route>
 

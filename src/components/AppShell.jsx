@@ -4,7 +4,6 @@ import {
   Activity,
   ChevronRight,
   ChevronUp,
-  Crown,
   Flame,
   FlaskConical,
   Globe,
@@ -28,7 +27,6 @@ const topDesktopNav = [
   { to: "/app", label: "SCORES", icon: Activity, end: true },
   { to: "/app/generator", label: "BUILDER", icon: Sparkles },
   { to: "/app/strategies", label: "STRATEGIES", icon: FlaskConical },
-  { to: "/app/vip", label: "VIP TIPS", icon: Crown },
   { to: "/app/tickets", label: "MY TICKETS", icon: Ticket },
   { to: "/app/leagues", label: "COMPETITIONS", icon: Globe },
 ];
@@ -36,7 +34,6 @@ const topDesktopNav = [
 const mobileSubStrip = [
   { to: "/app", label: "Football", icon: Activity, end: true },
   { to: "/app/strategies", label: "Strategies", icon: FlaskConical },
-  { to: "/app/vip", label: "VIP Tips", icon: Crown },
   { to: "/app/generator", label: "Builder", icon: Sparkles },
   { to: "/app/leagues", label: "Competitions", icon: Globe },
   { to: "/app/tickets", label: "Tickets", icon: Ticket },
@@ -201,7 +198,7 @@ export default function AppShell() {
         <div className="hidden border-b border-[#E5E9F0] bg-white lg:block dark:border-[#2B3042] dark:bg-[#1B1E2B]">
           <div className="mx-auto flex h-10 max-w-[1280px] items-center gap-2.5 px-4">
             <Link
-              to="/app/vip"
+              to="/app/strategies"
               className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#374DF5] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#2C3EC4]"
             >
               <Flame className="h-3 w-3" />

@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
-  Crown,
   Flame,
   Lock,
   Plus,
@@ -447,11 +446,6 @@ export default function MatchDetailPage() {
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
-                {match.isVip && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-700 dark:text-amber-300">
-                    <Crown className="h-3 w-3" /> VIP
-                  </span>
-                )}
                 <OutcomeBadge outcome={match.outcome} />
               </div>
             </div>
