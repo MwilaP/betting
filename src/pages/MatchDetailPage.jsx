@@ -953,7 +953,7 @@ export default function MatchDetailPage() {
               <EmptyState
                 icon={Trophy}
                 title="No league table for this competition"
-                description="Knockout cup rounds and single-tie fixtures do not carry league standings."
+                description="League standings are unavailable for knockout cups, youth ties, or seasons outside the active API-Football plan."
               />
             ) : (
               <div className="space-y-3.5">

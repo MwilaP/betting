@@ -64,8 +64,8 @@ const gameRows = [
   "game_id,competition_id,season,date,home_club_id,away_club_id,home_club_name,away_club_name,home_club_goals,away_club_goals,home_club_position,away_club_position,competition_type",
 ];
 const baseDate = new Date("2025-10-01T00:00:00Z");
-for (let i = 0; i < 42; i++) {
-  const d = new Date(baseDate.getTime() + i * 5 * 86400000).toISOString().slice(0, 10);
+for (let i = 0; i < 52; i++) {
+  const d = new Date(baseDate.getTime() + i * 4 * 86400000).toISOString().slice(0, 10);
   const swap = i % 2 === 1;
   const h = swap ? 631 : 11;
   const a = swap ? 11 : 631;
@@ -100,7 +100,7 @@ fs.writeFileSync(
 
 // Test 1: Kaggle multi-CSV import
 const importReport = await importKaggleDirectory({ dirPath: tmpCsvDir, cutoffDate: DEFAULT_KAGGLE_CUTOFF });
-assert.equal(importReport.counts.gamesImported, 42, "Should import 42 valid games before cutoff");
+assert.equal(importReport.counts.gamesImported, 52, "Should import 52 valid games before cutoff");
 assert.equal(importReport.counts.skippedPostCutoff, 1, "Should skip 1 post-cutoff game");
 assert.equal(importReport.counts.duplicatesSkipped, 1, "Should skip 1 duplicate game");
 assert.equal(importReport.counts.htScoresDerived, 1, "Should derive 1H score from minute <= 45 events");
@@ -196,9 +196,9 @@ assert.ok(orEval.backtest.sampleSize > 0, "OR branch should match even when firs
 runDataQualityAudit();
 const health = getDataHealthReport();
 const kaggleFin = db.prepare("SELECT COUNT(*) AS c FROM fixtures WHERE authoritative_source = 'kaggle'").get()?.c || 0;
-assert.equal(kaggleFin, 42, "Should retain all 42 Kaggle fixtures in unified fixtures table");
+assert.equal(kaggleFin, 52, "Should retain all 52 Kaggle fixtures in unified fixtures table");
 assert.ok(health.counts.withMatchStats >= 1, "Football-Data.co.uk match stats must be recorded");
-assert.ok(health.counts.finishedFixtures >= 43, "Unified fixtures must contain Kaggle + Football-Data.co.uk + synced fixtures");
+assert.ok(health.counts.finishedFixtures >= 53, "Unified fixtures must contain Kaggle + Football-Data.co.uk + synced fixtures");
 
 // Clean up temp folder
 try {

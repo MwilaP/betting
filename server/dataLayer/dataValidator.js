@@ -1,5 +1,6 @@
 import { db } from "../db.js";
 import { logQualityIssue } from "./entityMapper.js";
+import { getApiFootballStatus } from "./apiFootballSync.js";
 
 /**
  * Audit the canonical football warehouse for duplicates, missing fields,
@@ -147,6 +148,8 @@ export function getDataHealthReport() {
     .all()
     .map((r) => ({ ...r, details: JSON.parse(r.details_json || "{}") }));
 
+  const apiFootballStatus = getApiFootballStatus();
+
   return {
     counts,
     dateRange: {
@@ -156,7 +159,8 @@ export function getDataHealthReport() {
     },
     providerBreakdown,
     statCoverage,
-    stackMode: "zero-cost-hybrid",
+    stackMode: apiFootballStatus.configured ? "api-football-hybrid" : "zero-cost-hybrid",
+    apiFootballStatus,
     recentRuns,
     openIssues,
   };

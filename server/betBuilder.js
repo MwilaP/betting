@@ -1,4 +1,5 @@
 import { dateOffset, fetchUpstreamGames, fetchUpstreamRawGameDetail } from "./upstream.js";
+import { isApiFootballLiveEnabled } from "./dataLayer/apiFootballProvider.js";
 import { getLatestTeamHistoriesSnapshot } from "./dataLayer/featureStore.js";
 import { normalizeName } from "./dataLayer/entityMapper.js";
 
@@ -388,8 +389,10 @@ export async function runStatScreener(params = {}) {
   }
 
   const hydratedMap = new Map();
-  for (const h of await hydrateDetailsInBatches(games, 18)) {
-    hydratedMap.set(h.match.id, h);
+  if (!isApiFootballLiveEnabled()) {
+    for (const h of await hydrateDetailsInBatches(games, 18)) {
+      hydratedMap.set(h.match.id, h);
+    }
   }
 
   const snap = getLatestTeamHistoriesSnapshot();

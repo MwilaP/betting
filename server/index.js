@@ -50,6 +50,7 @@ import {
   startControlledSyncScheduler,
 } from "./dataLayer/apiFootballSync.js";
 import { getDataHealthReport, runDataQualityAudit } from "./dataLayer/dataValidator.js";
+import { isApiFootballLiveEnabled } from "./dataLayer/apiFootballProvider.js";
 import { getUnifiedFeatureVectors, invalidateFeatureStore, rebuildRollingFeaturesMaterialized } from "./dataLayer/featureStore.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -117,7 +118,7 @@ app.get("/api/health", (_req, res) => {
     ok: true,
     time: new Date().toISOString(),
     authProvider: isSupabaseConfigured ? "supabase" : "local-sqlite",
-    dataSource: "azazasport-live",
+    dataSource: isApiFootballLiveEnabled() ? "api-football-v3" : "azazasport-live",
   });
 });
 
@@ -334,14 +335,15 @@ app.delete("/api/profile", requireUser, async (req, res, next) => {
   }
 });
 
-// ---------- LIVE UPSTREAM LEAGUES (azazasport.eu paramLeagues) ----------
+// ---------- LIVE UPSTREAM LEAGUES ----------
 app.get("/api/leagues", requireUser, async (req, res, next) => {
   try {
+    const afLive = isApiFootballLiveEnabled();
     const [leagues, yGames, tGames, tmGames] = await Promise.all([
       fetchUpstreamLeagues(),
-      fetchUpstreamGames(dateOffset(-1)).catch(() => []),
+      afLive ? Promise.resolve([]) : fetchUpstreamGames(dateOffset(-1)).catch(() => []),
       fetchUpstreamGames(dateOffset(0)).catch(() => []),
-      fetchUpstreamGames(dateOffset(1)).catch(() => []),
+      afLive ? Promise.resolve([]) : fetchUpstreamGames(dateOffset(1)).catch(() => []),
     ]);
 
     const counts = new Map();
@@ -428,11 +430,13 @@ app.get("/api/matches", requireUser, async (req, res, next) => {
       matches = await fetchUpstreamGames(dateOffset(0));
     }
 
-    // Non-blocking mirror into unified canonical fixtures table
-    try {
-      mirrorAzazaGamesToCanonical(matches);
-    } catch {
-      // non-fatal
+    // Non-blocking mirror into unified canonical fixtures table when using legacy azazasport feed
+    if (!isApiFootballLiveEnabled()) {
+      try {
+        mirrorAzazaGamesToCanonical(matches);
+      } catch {
+        // non-fatal
+      }
     }
 
     const leagueSet = new Set(
@@ -942,11 +946,14 @@ app.use((err, _req, res, _next) => {
 });
 
 app.listen(PORT, "127.0.0.1", () => {
-  console.log(`AlphaSport AI API running on http://127.0.0.1:${PORT} (auth: ${isSupabaseConfigured ? "supabase" : "local-sqlite"}, data: kaggle+fduk+live)`);
+  const liveLabel = isApiFootballLiveEnabled() ? "api-football-v3" : "azazasport";
+  console.log(`AlphaSport AI API running on http://127.0.0.1:${PORT} (auth: ${isSupabaseConfigured ? "supabase" : "local-sqlite"}, data: kaggle+fduk+${liveLabel})`);
   startControlledSyncScheduler(async () => {
-    await syncHistoricalDatabase(false);
-    const todayGames = await fetchUpstreamGames(dateOffset(0)).catch(() => []);
-    if (todayGames.length) mirrorAzazaGamesToCanonical(todayGames);
+    if (!isApiFootballLiveEnabled()) {
+      await syncHistoricalDatabase(false);
+      const todayGames = await fetchUpstreamGames(dateOffset(0)).catch(() => []);
+      if (todayGames.length) mirrorAzazaGamesToCanonical(todayGames);
+    }
     getUnifiedFeatureVectors();
     runDataQualityAudit();
   });

@@ -13,6 +13,7 @@ import {
 } from "./dataLayer/featureStore.js";
 import { normalizeName } from "./dataLayer/entityMapper.js";
 import { getDataHealthReport } from "./dataLayer/dataValidator.js";
+import { isApiFootballLiveEnabled } from "./dataLayer/apiFootballProvider.js";
 
 export const OBJECTIVES = [
   // Match Result
@@ -533,6 +534,14 @@ function extractRawFinishedGame(g, source = "upstream") {
 export async function syncHistoricalDatabase(force = false) {
   const existing = db.prepare("SELECT COUNT(*) AS c FROM historical_matches").get()?.c || 0;
   if (existing >= 1500 && !force) {
+    return getDatasetSummary();
+  }
+
+  if (isApiFootballLiveEnabled()) {
+    if (force) {
+      await fetchUpstreamGames(dateOffset(-1), "", true).catch(() => []);
+      invalidateFeatureCache();
+    }
     return getDatasetSummary();
   }
 
@@ -1576,25 +1585,28 @@ export async function generateLiveSignals({ userId, day, strategyId, objective, 
   }
 
   // Unified DB-first hydration: compute features immediately from SQLite histories,
-  // and only call upstream match detail for a bounded batch when a team lacks >= 5 DB games.
-  const needHydration = [];
+  // and only call upstream match detail for a bounded batch when a team lacks >= 5 DB games
+  // (skipped when API-Football Free tier is active to preserve the 100 req/day quota).
   const rawDetailById = new Map();
-  for (const m of games) {
-    const hDb = dbHistMap.get(normalizeName(m.homeTeam)) || [];
-    const aDb = dbHistMap.get(normalizeName(m.awayTeam)) || [];
-    if (hDb.length < 5 || aDb.length < 5) needHydration.push(m);
-  }
-  const toHydrate = needHydration
-    .sort((a, b) => (b.starRating || 0) - (a.starRating || 0) || (b.confidence || 0) - (a.confidence || 0))
-    .slice(0, 24);
+  if (!isApiFootballLiveEnabled()) {
+    const needHydration = [];
+    for (const m of games) {
+      const hDb = dbHistMap.get(normalizeName(m.homeTeam)) || [];
+      const aDb = dbHistMap.get(normalizeName(m.awayTeam)) || [];
+      if (hDb.length < 5 || aDb.length < 5) needHydration.push(m);
+    }
+    const toHydrate = needHydration
+      .sort((a, b) => (b.starRating || 0) - (a.starRating || 0) || (b.confidence || 0) - (a.confidence || 0))
+      .slice(0, 24);
 
-  for (let i = 0; i < toHydrate.length; i += 6) {
-    const slice = toHydrate.slice(i, i + 6);
-    const batch = await Promise.all(
-      slice.map((m) => fetchUpstreamRawGameDetail(m.id).catch(() => null))
-    );
-    for (let j = 0; j < slice.length; j++) {
-      if (batch[j]?.raw) rawDetailById.set(slice[j].id, batch[j].raw);
+    for (let i = 0; i < toHydrate.length; i += 6) {
+      const slice = toHydrate.slice(i, i + 6);
+      const batch = await Promise.all(
+        slice.map((m) => fetchUpstreamRawGameDetail(m.id).catch(() => null))
+      );
+      for (let j = 0; j < slice.length; j++) {
+        if (batch[j]?.raw) rawDetailById.set(slice[j].id, batch[j].raw);
+      }
     }
   }
 

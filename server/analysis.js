@@ -1,3 +1,5 @@
+import { normalizeName } from "./dataLayer/entityMapper.js";
+
 function pct(v) {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 0;
@@ -16,6 +18,7 @@ function summarizeRecentResults(results, teamId, teamName) {
 
     const isHome =
       (teamId && String(m.match_hometeam_id) === String(teamId)) ||
+      (teamName && normalizeName(m.match_hometeam_name) === normalizeName(teamName)) ||
       String(m.match_hometeam_name || "").toLowerCase() === String(teamName || "").toLowerCase();
 
     const goalsFor = isHome ? hs : as;
@@ -78,6 +81,7 @@ function summarizeH2H(list, homeId, homeName, awayName) {
     } else {
       const mHomeIsHome =
         (homeId && String(m.match_hometeam_id) === String(homeId)) ||
+        (homeName && normalizeName(m.match_hometeam_name) === normalizeName(homeName)) ||
         String(m.match_hometeam_name || "").toLowerCase() === String(homeName || "").toLowerCase();
       const homeWonThis = mHomeIsHome ? hs > as : as > hs;
       if (homeWonThis) homeWins++;
@@ -103,6 +107,7 @@ function findTeamStanding(standingList, teamId, teamName) {
   const row = standingList.find(
     (s) =>
       (teamId && String(s.team_id) === String(teamId)) ||
+      (teamName && normalizeName(s.team_name) === normalizeName(teamName)) ||
       String(s.team_name || "").toLowerCase() === String(teamName || "").toLowerCase()
   );
   if (!row) return null;

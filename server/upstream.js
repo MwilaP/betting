@@ -1,4 +1,10 @@
 import { buildCompactInsights, buildFullMatchAnalysis, buildProbabilityMatrix } from "./analysis.js";
+import {
+  fetchApiFootballGames,
+  fetchApiFootballLeagues,
+  fetchApiFootballRawGameDetail,
+  isApiFootballLiveEnabled,
+} from "./dataLayer/apiFootballProvider.js";
 
 const UPSTREAM_BASE =
   process.env.UPSTREAM_API_BASE ||
@@ -326,7 +332,7 @@ export function normalizeUpstreamMatch(g, includeDetails = false) {
           pts: Number(s.overall_league_PTS) || 0,
           promotion: String(s.overall_promotion || "").trim(),
           group: [stagePart, roundPart].filter(Boolean).join(" · "),
-          form: [],
+          form: typeof s.form === "string" && s.form ? s.form.split("").slice(-5) : [],
         };
       }),
     stats: statsList.length > 0
@@ -354,6 +360,10 @@ async function fetchJson(url) {
   try {
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`Upstream HTTP ${res.status}`);
+    const ct = String(res.headers.get("content-type") || "");
+    if (!ct.includes("application/json")) {
+      throw new Error(`Upstream returned non-JSON response (${ct || "unknown content-type"}). Configure API_FOOTBALL_KEY to use API-Football v3.`);
+    }
     return await res.json();
   } finally {
     clearTimeout(timer);
@@ -365,6 +375,12 @@ export async function fetchUpstreamGames(dayStr, userId = "", forceRefresh = fal
   if (!forceRefresh) {
     const hit = getCached(cacheKey);
     if (hit) return hit;
+  }
+
+  if (isApiFootballLiveEnabled()) {
+    const games = await fetchApiFootballGames(dayStr, forceRefresh, normalizeUpstreamMatch);
+    setCached(cacheKey, games, 2 * 60 * 1000);
+    return games;
   }
 
   const url = `${UPSTREAM_BASE}?app=GLOBAL1&fn=getGamesList&day=${encodeURIComponent(dayStr)}&daysBefore=0&daysAfter=0&user_id=${encodeURIComponent(userId)}`;
@@ -379,6 +395,14 @@ export async function fetchUpstreamRawGameDetail(matchId, userId = "", forceRefr
   if (!forceRefresh) {
     const hit = getCached(cacheKey);
     if (hit) return hit;
+  }
+
+  if (isApiFootballLiveEnabled()) {
+    const payload = await fetchApiFootballRawGameDetail(matchId, forceRefresh, normalizeUpstreamMatch);
+    if (!payload) return null;
+    setCached(cacheKey, payload, 5 * 60 * 1000);
+    setCached(`detail:${matchId}`, payload.match, 2 * 60 * 1000);
+    return payload;
   }
 
   const url = `${UPSTREAM_BASE}?app=GLOBAL1&fn=getGameDetails&match_id=${encodeURIComponent(matchId)}&user_id=${encodeURIComponent(userId)}`;
@@ -407,6 +431,12 @@ export async function fetchUpstreamLeagues(userId = "") {
   const cacheKey = "leagues:all";
   const hit = getCached(cacheKey);
   if (hit) return hit;
+
+  if (isApiFootballLiveEnabled()) {
+    const leagues = await fetchApiFootballLeagues();
+    setCached(cacheKey, leagues, 60 * 60 * 1000);
+    return leagues;
+  }
 
   const url = `${UPSTREAM_BASE}?app=GLOBAL1&fn=paramLeagues&daysAfter=183&daysBefore=183&order=true&user_id=${encodeURIComponent(userId)}`;
   const data = await fetchJson(url);

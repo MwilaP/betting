@@ -85,7 +85,52 @@ function incrementQuotaSlot() {
   `).run(day, dailyLimit, now);
 }
 
-export async function apiFootballFetch(endpoint, params = {}, { ttlMs = 30 * 60 * 1000, bypassCache = false } = {}) {
+function syncQuotaFromHeaders(headers) {
+  if (!headers || typeof headers.get !== "function") return false;
+  const limitRaw = headers.get("x-ratelimit-requests-limit");
+  const remRaw = headers.get("x-ratelimit-requests-remaining");
+  if (limitRaw === null || remRaw === null) return false;
+  const limit = Number(limitRaw);
+  const remaining = Number(remRaw);
+  if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(remaining) || remaining < 0) return false;
+  const used = Math.max(0, Math.min(limit, Math.round(limit - remaining)));
+  const day = todayUtc();
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO api_quota_log (provider, day, requests_used, daily_limit, last_request_at)
+    VALUES ('api_football', ?, ?, ?, ?)
+    ON CONFLICT(provider, day) DO UPDATE SET
+      requests_used = MAX(api_quota_log.requests_used, excluded.requests_used),
+      daily_limit = excluded.daily_limit,
+      last_request_at = excluded.last_request_at
+  `).run(day, used, Math.round(limit), now);
+  return true;
+}
+
+function getStaleCacheEntry(cacheKey) {
+  const row = db
+    .prepare("SELECT payload_json, fetched_at, expires_at FROM api_cache WHERE cache_key = ?")
+    .get(cacheKey);
+  if (!row) return null;
+  try {
+    return {
+      fromCache: true,
+      stale: true,
+      fetchedAt: row.fetched_at,
+      data: JSON.parse(row.payload_json),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const inFlightRequests = new Map();
+
+export async function apiFootballFetch(
+  endpoint,
+  params = {},
+  { ttlMs = 30 * 60 * 1000, bypassCache = false, allowStaleOnQuota = true } = {}
+) {
   const { apiKey } = getConfig();
   if (!apiKey) {
     const err = new Error("API_FOOTBALL_KEY is not configured.");
@@ -110,46 +155,110 @@ export async function apiFootballFetch(endpoint, params = {}, { ttlMs = 30 * 60 
     }
   }
 
-  reserveQuotaSlot();
-  const url = `${API_BASE}/${endpoint}${query ? `?${query}` : ""}`;
+  if (inFlightRequests.has(cacheKey)) {
+    return inFlightRequests.get(cacheKey);
+  }
 
-  let lastErr = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const promise = (async () => {
     try {
-      const res = await fetch(url, {
-        headers: {
-          "x-apisports-key": apiKey,
-        },
-      });
-      if (res.status === 429 || res.status >= 500) {
-        lastErr = new Error(`API-Football HTTP ${res.status}`);
-        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
-        continue;
+      reserveQuotaSlot();
+    } catch (quotaErr) {
+      if (allowStaleOnQuota) {
+        const stale = getStaleCacheEntry(cacheKey);
+        if (stale) return stale;
       }
-      const json = await res.json();
-      incrementQuotaSlot();
-      if (json?.errors && Object.keys(json.errors).length > 0) {
-        throw new Error(`API-Football error: ${JSON.stringify(json.errors)}`);
-      }
-      const expiresAt = new Date(Date.now() + ttlMs).toISOString();
-      db.prepare(`
-        INSERT INTO api_cache (cache_key, provider, endpoint, payload_json, fetched_at, expires_at)
-        VALUES (?, 'api_football', ?, ?, ?, ?)
-        ON CONFLICT(cache_key) DO UPDATE SET
-          payload_json = excluded.payload_json,
-          fetched_at = excluded.fetched_at,
-          expires_at = excluded.expires_at
-      `).run(cacheKey, endpoint, JSON.stringify(json), nowIso, expiresAt);
+      throw quotaErr;
+    }
 
-      return { fromCache: false, data: json };
-    } catch (err) {
-      lastErr = err;
-      if (attempt < 2) {
-        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+    const url = `${API_BASE}/${endpoint}${query ? `?${query}` : ""}`;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(url, {
+          headers: {
+            "x-apisports-key": apiKey,
+          },
+        });
+        const synced = syncQuotaFromHeaders(res.headers);
+        if (res.status === 429) {
+          lastErr = new Error("API-Football HTTP 429 (rate limit reached)");
+          lastErr.status = 429;
+          if (allowStaleOnQuota) {
+            const stale = getStaleCacheEntry(cacheKey);
+            if (stale) return stale;
+          }
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+            continue;
+          }
+          throw lastErr;
+        }
+        if (res.status >= 500) {
+          lastErr = new Error(`API-Football HTTP ${res.status}`);
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+            continue;
+          }
+          throw lastErr;
+        }
+        const ct = String(res.headers.get("content-type") || "");
+        if (!ct.includes("application/json")) {
+          throw new Error(`API-Football returned non-JSON response (${ct || "unknown content-type"})`);
+        }
+        const json = await res.json();
+        if (!synced) incrementQuotaSlot();
+
+        if (json?.errors && !Array.isArray(json.errors) && Object.keys(json.errors).length > 0) {
+          const errStr = JSON.stringify(json.errors);
+          const isRateErr = /requests|rate\s*limit|quota/i.test(errStr);
+          if (isRateErr && allowStaleOnQuota) {
+            const stale = getStaleCacheEntry(cacheKey);
+            if (stale) return stale;
+          }
+          const e = new Error(`API-Football error: ${errStr}`);
+          if (isRateErr) e.status = 429;
+          throw e;
+        }
+        if (Array.isArray(json?.errors) && json.errors.length > 0) {
+          throw new Error(`API-Football error: ${JSON.stringify(json.errors)}`);
+        }
+
+        const fetchedAt = new Date().toISOString();
+        const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+        db.prepare(`
+          INSERT INTO api_cache (cache_key, provider, endpoint, payload_json, fetched_at, expires_at)
+          VALUES (?, 'api_football', ?, ?, ?, ?)
+          ON CONFLICT(cache_key) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            fetched_at = excluded.fetched_at,
+            expires_at = excluded.expires_at
+        `).run(cacheKey, endpoint, JSON.stringify(json), fetchedAt, expiresAt);
+
+        return { fromCache: false, data: json };
+      } catch (err) {
+        lastErr = err;
+        if (err?.status === 429 && allowStaleOnQuota) {
+          const stale = getStaleCacheEntry(cacheKey);
+          if (stale) return stale;
+          throw err;
+        }
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        }
       }
     }
-  }
-  throw lastErr || new Error("API-Football request failed.");
+
+    if (allowStaleOnQuota) {
+      const stale = getStaleCacheEntry(cacheKey);
+      if (stale) return stale;
+    }
+    throw lastErr || new Error("API-Football request failed.");
+  })().finally(() => {
+    inFlightRequests.delete(cacheKey);
+  });
+
+  inFlightRequests.set(cacheKey, promise);
+  return promise;
 }
 
 function mapStatValue(list, ...labels) {

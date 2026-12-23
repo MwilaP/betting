@@ -1,4 +1,5 @@
-import { fetchUpstreamGameDetail, fetchUpstreamGames } from "./upstream.js";
+import { dateOffset, fetchUpstreamGameDetail, fetchUpstreamGames } from "./upstream.js";
+import { isApiFootballLiveEnabled } from "./dataLayer/apiFootballProvider.js";
 
 function parseOverUnder(pick, market) {
   const s = `${market || ""} ${pick || ""}`.toLowerCase();
@@ -249,20 +250,24 @@ export async function syncAndEnrichTickets(tickets, persistCallbacks = {}, force
   if (!tickets.length) return { tickets: [], updatedTickets: 0, updatedLegs: 0 };
 
   // Collect dates & matchIds we need to look up (for pending tickets or active match days)
+  const afLive = isApiFootballLiveEnabled();
+  const minLiveDate = dateOffset(-3);
   const datesToFetch = new Set();
   const matchIdsNeeded = new Set();
   for (const t of tickets) {
     for (const l of t.legs || []) {
       matchIdsNeeded.add(String(l.matchId));
       if (l.matchDate && /^\d{4}-\d{2}-\d{2}$/.test(l.matchDate)) {
-        datesToFetch.add(l.matchDate);
+        if (!afLive || forceRefresh || l.matchDate >= minLiveDate) {
+          datesToFetch.add(l.matchDate);
+        }
       }
     }
   }
 
   const matchById = new Map();
   await Promise.all(
-    [...datesToFetch].slice(0, 10).map(async (d) => {
+    [...datesToFetch].slice(0, afLive ? 4 : 10).map(async (d) => {
       try {
         const list = await fetchUpstreamGames(d, "", forceRefresh);
         for (const m of list) matchById.set(String(m.id), m);
@@ -272,25 +277,28 @@ export async function syncAndEnrichTickets(tickets, persistCallbacks = {}, force
     })
   );
 
-  // Fallback per-match detail lookup for any pending leg not found in date lists
-  const missingPendingIds = [];
-  for (const t of tickets) {
-    for (const l of t.legs || []) {
-      if (l.outcome === "pending" && !matchById.has(String(l.matchId))) {
-        missingPendingIds.push(String(l.matchId));
+  // Fallback per-match detail lookup for any pending leg not found in date lists.
+  // Skipped on API-Football Free tier unless explicitly requested via forceRefresh to protect the 100/day quota.
+  if (!afLive || forceRefresh) {
+    const missingPendingIds = [];
+    for (const t of tickets) {
+      for (const l of t.legs || []) {
+        if (l.outcome === "pending" && !matchById.has(String(l.matchId))) {
+          missingPendingIds.push(String(l.matchId));
+        }
       }
     }
+    await Promise.all(
+      [...new Set(missingPendingIds)].slice(0, afLive ? 4 : 8).map(async (id) => {
+        try {
+          const det = await fetchUpstreamGameDetail(id, "", forceRefresh);
+          if (det) matchById.set(String(det.id), det);
+        } catch {
+          // ignore
+        }
+      })
+    );
   }
-  await Promise.all(
-    [...new Set(missingPendingIds)].slice(0, 8).map(async (id) => {
-      try {
-        const det = await fetchUpstreamGameDetail(id, "", forceRefresh);
-        if (det) matchById.set(String(det.id), det);
-      } catch {
-        // ignore
-      }
-    })
-  );
 
   let updatedTickets = 0;
   let updatedLegs = 0;

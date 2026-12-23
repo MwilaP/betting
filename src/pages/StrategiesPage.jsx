@@ -937,13 +937,26 @@ export default function StrategiesPage() {
 
             {/* Unified Hybrid Data Infrastructure & Quality Panel */}
             <div className="border-t border-[#ECEFF4] pt-3 dark:border-[#262B3D] space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="text-xs font-extrabold text-[#12141C] dark:text-white">
                   Hybrid Data Health (Kaggle + Football-Data)
                 </span>
-                <span className="rounded-full bg-[#EAFBF1] px-2 py-0.5 font-odds text-[10px] font-bold text-[#0F9D58]">
-                  Zero-Cost Stack
-                </span>
+                {dataHealth?.apiFootballStatus?.configured ? (
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-odds text-[10px] font-bold ${
+                      dataHealth.apiFootballStatus.remainingToday <= 10
+                        ? "bg-amber-400/20 text-amber-800 dark:text-amber-300"
+                        : "bg-[#EAFBF1] text-[#0F9D58]"
+                    }`}
+                  >
+                    API-Football {dataHealth.apiFootballStatus.plan === "free" ? "Free" : dataHealth.apiFootballStatus.plan.toUpperCase()} ·{" "}
+                    {dataHealth.apiFootballStatus.requestsUsedToday}/{dataHealth.apiFootballStatus.dailyLimit} req today
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-[#EAFBF1] px-2 py-0.5 font-odds text-[10px] font-bold text-[#0F9D58]">
+                    Zero-Cost Stack
+                  </span>
+                )}
               </div>
 
               {dataHealth?.statCoverage && (
